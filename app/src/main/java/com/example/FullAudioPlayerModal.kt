@@ -1,14 +1,8 @@
 package com.example
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -179,20 +173,12 @@ fun FullAudioPlayerModal(
 
     val displayCurrentMs = if (isDraggingSlider) (dragSliderValue * durationMs).toLong() else currentPositionMs
 
-    val infiniteTransition = rememberInfiniteTransition(label = "ArtworkPulse")
-    val playingScale by infiniteTransition.animateFloat(
-        initialValue = 0.97f,
-        targetValue = 1.01f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "playingScale"
-    )
-
     val scale by animateFloatAsState(
-        targetValue = if (isPlaying) playingScale else 1f,
-        animationSpec = spring(dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy, stiffness = androidx.compose.animation.core.Spring.StiffnessLow),
+        targetValue = if (isPlaying) 1.0f else 0.96f,
+        animationSpec = spring(
+            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessLow
+        ),
         label = "ArtworkScale"
     )
 

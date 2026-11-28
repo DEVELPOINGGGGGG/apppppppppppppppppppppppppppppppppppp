@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -182,79 +183,15 @@ fun DownloadsScreen(
         }
     }
 
-    // Dark OLED animated gradient background transition
-    val infiniteTransition = rememberInfiniteTransition(label = "DarkBackgroundTransition")
-    
-    val color1 by infiniteTransition.animateColor(
-        initialValue = Color(0xFF0F172A), // Slate 900
-        targetValue = Color(0xFF1E1B4B), // Indigo 950
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 8500, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "color1"
-    )
-
-    val color2 by infiniteTransition.animateColor(
-        initialValue = Color(0xFF1E1B4B), // Indigo 950
-        targetValue = Color(0xFF312E81), // Indigo 900
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 11000, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "color2"
-    )
-
-    val color3 by infiniteTransition.animateColor(
-        initialValue = Color(0xFF312E81), // Indigo 900
-        targetValue = Color(0xFF0F172A), // Slate 900
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 9500, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "color3"
-    )
-
-    val gradientShift by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 15000, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "gradientShift"
-    )
-
-    val floatingOffset by infiniteTransition.animateFloat(
-        initialValue = -20f,
-        targetValue = 20f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 6000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "floatingAnim"
-    )
-
-    val rotationAnim by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 25000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "rotationAnim"
-    )
-
-    // Deep Dark OLED theme with subtle neon ambient gradients
-    val darkGradient = Brush.linearGradient(
+    // Deep Dark OLED theme with rich midnight-indigo vertical gradient (zero lag)
+    val darkGradient = Brush.verticalGradient(
         colors = listOf(
-            color1,
-            color2,
-            color3,
-            color1
-        ),
-        start = androidx.compose.ui.geometry.Offset(0f, 400f * gradientShift),
-        end = androidx.compose.ui.geometry.Offset(1000f, 2000f * (1f - gradientShift * 0.5f))
+            Color(0xFF070B14),
+            Color(0xFF0F172A),
+            Color(0xFF1E1B4B),
+            Color(0xFF0F172A),
+            Color(0xFF070B14)
+        )
     )
 
     // Detect scroll direction on downloads list to hide/show bottom bar
@@ -296,32 +233,18 @@ fun DownloadsScreen(
             }
             .testTag("downloads_screen")
     ) {
-        // Decorative glowing ambient neon orbs in background
+        // Decorative glowing ambient neon accents in background (static radial gradient, zero GPU blur lag)
         Box(
             modifier = Modifier
                 .size(340.dp)
                 .align(Alignment.TopStart)
-                .graphicsLayer {
-                    translationY = floatingOffset
-                    rotationZ = rotationAnim
-                    alpha = 0.5f
-                }
-                .blur(100.dp, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded)
-                .clip(CircleShape)
-                .background(Brush.radialGradient(listOf(Color(0xFFFF3366), Color.Transparent)))
+                .background(Brush.radialGradient(listOf(Color(0x2E00C9FF), Color.Transparent)))
         )
         Box(
             modifier = Modifier
                 .size(360.dp)
                 .align(Alignment.BottomEnd)
-                .graphicsLayer {
-                    translationY = -floatingOffset
-                    rotationZ = -rotationAnim
-                    alpha = 0.5f
-                }
-                .blur(120.dp, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded)
-                .clip(CircleShape)
-                .background(Brush.radialGradient(listOf(Color(0xFF00C9FF), Color.Transparent)))
+                .background(Brush.radialGradient(listOf(Color(0x2EFF3366), Color.Transparent)))
         )
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -339,13 +262,18 @@ fun DownloadsScreen(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Top Row: Title, Storage & Quick Sort
+                    // Top Row: Title, Storage & Actions (Horizontally scrollable for small screens)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(end = 4.dp)
+                        ) {
                             Text(
                                 text = "Downloads",
                                 style = MaterialTheme.typography.titleLarge.copy(
@@ -358,7 +286,7 @@ fun DownloadsScreen(
                             Box(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(Color(0xFF1E293B).copy(alpha = 0.5f))
+                                    .background(Color(0xFF1E293B).copy(alpha = 0.6f))
                                     .padding(horizontal = 8.dp, vertical = 3.dp)
                             ) {
                                 Text(
@@ -370,142 +298,139 @@ fun DownloadsScreen(
                             }
                         }
 
-                        // Right side actions: Select Mode toggle, Sort Dropdown & Settings
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        // Select Mode toggle button - ALWAYS VISIBLE
+                        Surface(
+                            onClick = {
+                                if (tracks.isEmpty()) {
+                                    Toast.makeText(context, "No downloaded tracks to select", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    isSelectMode = !isSelectMode
+                                    if (!isSelectMode) selectedTrackIds.clear()
+                                }
+                            },
+                            shape = CircleShape,
+                            color = if (isSelectMode) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.1f),
+                            border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .height(34.dp)
+                                .testTag("select_mode_btn")
                         ) {
-                            if (tracks.isNotEmpty()) {
-                                Surface(
-                                    onClick = {
-                                        isSelectMode = !isSelectMode
-                                        if (!isSelectMode) selectedTrackIds.clear()
-                                    },
-                                    shape = CircleShape,
-                                    color = if (isSelectMode) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.1f),
-                                    border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.5f)),
-                                    modifier = Modifier
-                                        .height(34.dp)
-                                        .testTag("select_mode_btn")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isSelectMode) Icons.Default.Close else Icons.Default.CheckCircle,
-                                            contentDescription = "Select Mode",
-                                            tint = if (isSelectMode) Color(0xFF090D16) else Color(0xFF38BDF8),
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Text(
-                                            text = if (isSelectMode) "Done" else "Select",
-                                            color = if (isSelectMode) Color(0xFF090D16) else Color(0xFFE2E8F0),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Sort Dropdown Button
-                            Box {
-                                Surface(
-                                    onClick = { showSortMenu = true },
-                                    shape = CircleShape,
-                                    color = Color.White.copy(alpha = 0.1f),
-                                    border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.4f)),
-                                    modifier = Modifier
-                                        .height(34.dp)
-                                        .testTag("sort_menu_button")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Sort,
-                                            contentDescription = "Sort Options",
-                                            tint = Color(0xFF38BDF8),
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = when (currentSort) {
-                                                DownloadsViewModel.SortOption.DATE_DESC -> "Newest"
-                                                DownloadsViewModel.SortOption.DATE_ASC -> "Oldest"
-                                                DownloadsViewModel.SortOption.TITLE_ASC -> "A-Z"
-                                                DownloadsViewModel.SortOption.DURATION_DESC -> "Duration"
-                                                DownloadsViewModel.SortOption.SIZE_DESC -> "Size"
-                                            },
-                                            color = Color(0xFFE2E8F0),
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Default.ArrowDropDown,
-                                            contentDescription = null,
-                                            tint = Color(0xFF94A3B8),
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-
-                                DropdownMenu(
-                                    expanded = showSortMenu,
-                                    onDismissRequest = { showSortMenu = false },
-                                    modifier = Modifier
-                                        .background(Color(0xFF1E293B))
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .border(1.dp, Color(0xFF334155), RoundedCornerShape(12.dp))
-                                ) {
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = Color(0xFF38BDF8)) },
-                                        text = { Text("Newest First", color = Color(0xFFE2E8F0)) },
-                                        onClick = { viewModel.setSortOption(DownloadsViewModel.SortOption.DATE_DESC); showSortMenu = false }
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.History, contentDescription = null, tint = Color(0xFF38BDF8)) },
-                                        text = { Text("Oldest First", color = Color(0xFFE2E8F0)) },
-                                        onClick = { viewModel.setSortOption(DownloadsViewModel.SortOption.DATE_ASC); showSortMenu = false }
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.SortByAlpha, contentDescription = null, tint = Color(0xFF38BDF8)) },
-                                        text = { Text("Title (A-Z)", color = Color(0xFFE2E8F0)) },
-                                        onClick = { viewModel.setSortOption(DownloadsViewModel.SortOption.TITLE_ASC); showSortMenu = false }
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.Timer, contentDescription = null, tint = Color(0xFF38BDF8)) },
-                                        text = { Text("Longest Duration", color = Color(0xFFE2E8F0)) },
-                                        onClick = { viewModel.setSortOption(DownloadsViewModel.SortOption.DURATION_DESC); showSortMenu = false }
-                                    )
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(Icons.Default.Storage, contentDescription = null, tint = Color(0xFF38BDF8)) },
-                                        text = { Text("Largest Size", color = Color(0xFFE2E8F0)) },
-                                        onClick = { viewModel.setSortOption(DownloadsViewModel.SortOption.SIZE_DESC); showSortMenu = false }
-                                    )
-                                }
-                            }
-
-                            // Settings Button (Equalizer, Bass Boost, Sound Volume, Notifications, Updates)
-                            Surface(
-                                onClick = onOpenSettings,
-                                shape = CircleShape,
-                                color = Color(0xFF38BDF8).copy(alpha = 0.15f),
-                                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.5f)),
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .testTag("settings_button")
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isSelectMode) Icons.Default.Close else Icons.Default.CheckCircle,
+                                    contentDescription = "Select Mode",
+                                    tint = if (isSelectMode) Color(0xFF090D16) else Color(0xFF38BDF8),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = if (isSelectMode) "Done" else "Select",
+                                    color = if (isSelectMode) Color(0xFF090D16) else Color(0xFFE2E8F0),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        // Sort Dropdown Button
+                        Box {
+                            Surface(
+                                onClick = { showSortMenu = true },
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.1f),
+                                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("sort_menu_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
                                     Icon(
-                                        imageVector = Icons.Default.Settings,
-                                        contentDescription = "Settings",
+                                        imageVector = Icons.Default.Sort,
+                                        contentDescription = "Sort Options",
                                         tint = Color(0xFF38BDF8),
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = when (currentSort) {
+                                            DownloadsViewModel.SortOption.DATE_DESC -> "Newest"
+                                            DownloadsViewModel.SortOption.DATE_ASC -> "Oldest"
+                                            DownloadsViewModel.SortOption.TITLE_ASC -> "A-Z"
+                                            DownloadsViewModel.SortOption.DURATION_DESC -> "Duration"
+                                            DownloadsViewModel.SortOption.SIZE_DESC -> "Size"
+                                        },
+                                        color = Color(0xFFE2E8F0),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.ArrowDropDown,
+                                        contentDescription = null,
+                                        tint = Color(0xFF94A3B8),
+                                        modifier = Modifier.size(16.dp)
                                     )
                                 }
+                            }
+
+                            DropdownMenu(
+                                expanded = showSortMenu,
+                                onDismissRequest = { showSortMenu = false },
+                                modifier = Modifier
+                                    .background(Color(0xFF1E293B))
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .border(1.dp, Color(0xFF334155), RoundedCornerShape(12.dp))
+                            ) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Default.ArrowDownward, contentDescription = null, tint = Color(0xFF38BDF8)) },
+                                    text = { Text("Newest First", color = Color(0xFFE2E8F0)) },
+                                    onClick = { viewModel.setSortOption(DownloadsViewModel.SortOption.DATE_DESC); showSortMenu = false }
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Default.History, contentDescription = null, tint = Color(0xFF38BDF8)) },
+                                    text = { Text("Oldest First", color = Color(0xFFE2E8F0)) },
+                                    onClick = { viewModel.setSortOption(DownloadsViewModel.SortOption.DATE_ASC); showSortMenu = false }
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Default.SortByAlpha, contentDescription = null, tint = Color(0xFF38BDF8)) },
+                                    text = { Text("Title (A-Z)", color = Color(0xFFE2E8F0)) },
+                                    onClick = { viewModel.setSortOption(DownloadsViewModel.SortOption.TITLE_ASC); showSortMenu = false }
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Default.Timer, contentDescription = null, tint = Color(0xFF38BDF8)) },
+                                    text = { Text("Longest Duration", color = Color(0xFFE2E8F0)) },
+                                    onClick = { viewModel.setSortOption(DownloadsViewModel.SortOption.DURATION_DESC); showSortMenu = false }
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Default.Storage, contentDescription = null, tint = Color(0xFF38BDF8)) },
+                                    text = { Text("Largest Size", color = Color(0xFFE2E8F0)) },
+                                    onClick = { viewModel.setSortOption(DownloadsViewModel.SortOption.SIZE_DESC); showSortMenu = false }
+                                )
+                            }
+                        }
+
+                        // Settings Button (Equalizer, Bass Boost, Sound Volume, Notifications, Updates)
+                        Surface(
+                            onClick = onOpenSettings,
+                            shape = CircleShape,
+                            color = Color(0xFF38BDF8).copy(alpha = 0.15f),
+                            border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .size(34.dp)
+                                .testTag("settings_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = "Settings",
+                                    tint = Color(0xFF38BDF8),
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
@@ -793,46 +718,34 @@ fun DownloadsScreen(
                             val isCurrentlyPlayingThis = (currentPlayingTrack?.id == track.id)
                             val isSelected = selectedTrackIds.contains(track.id)
                             
-                            // Staggered entry animation based on index
-                            var isVisible by remember { mutableStateOf(false) }
-                            LaunchedEffect(Unit) {
-                                kotlinx.coroutines.delay(index * 50L)
-                                isVisible = true
-                            }
-                            
-                            androidx.compose.animation.AnimatedVisibility(
-                                visible = isVisible,
-                                enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(animationSpec = tween(400))
-                            ) {
-                                DarkTrackCard(
-                                    track = track,
-                                    isCurrent = isCurrentlyPlayingThis,
-                                    isPlaying = isCurrentlyPlayingThis && isPlaying,
-                                    isSelectMode = isSelectMode,
-                                    isSelected = isSelected,
-                                    onSelectToggle = {
+                            DarkTrackCard(
+                                track = track,
+                                isCurrent = isCurrentlyPlayingThis,
+                                isPlaying = isCurrentlyPlayingThis && isPlaying,
+                                isSelectMode = isSelectMode,
+                                isSelected = isSelected,
+                                onSelectToggle = {
+                                    if (isSelected) selectedTrackIds.remove(track.id) else selectedTrackIds.add(track.id)
+                                },
+                                onClick = {
+                                    if (isSelectMode) {
                                         if (isSelected) selectedTrackIds.remove(track.id) else selectedTrackIds.add(track.id)
-                                    },
-                                    onClick = {
-                                        if (isSelectMode) {
-                                            if (isSelected) selectedTrackIds.remove(track.id) else selectedTrackIds.add(track.id)
-                                        } else {
-                                            onTrackClick(track, tracks, index)
-                                        }
-                                    },
-                                    onQuickPlayPause = {
-                                        if (isCurrentlyPlayingThis) {
-                                            BackgroundAudioService.togglePlayPause(context)
-                                        } else {
-                                            onTrackClick(track, tracks, index)
-                                        }
-                                    },
-                                    onRename = { trackToRename = track },
-                                    onDelete = { trackToDelete = track },
-                                    onShare = { shareAudioFile(context, track) },
-                                    onDetails = { trackDetailsToShow = track }
-                                )
-                            }
+                                    } else {
+                                        onTrackClick(track, tracks, index)
+                                    }
+                                },
+                                onQuickPlayPause = {
+                                    if (isCurrentlyPlayingThis) {
+                                        BackgroundAudioService.togglePlayPause(context)
+                                    } else {
+                                        onTrackClick(track, tracks, index)
+                                    }
+                                },
+                                onRename = { trackToRename = track },
+                                onDelete = { trackToDelete = track },
+                                onShare = { shareAudioFile(context, track) },
+                                onDetails = { trackDetailsToShow = track }
+                            )
                         }
                     }
 
@@ -1017,18 +930,6 @@ fun DarkTrackCard(
         label = "cardScale"
     )
 
-    // Pulsing animated glow border for currently active track
-    val infiniteTransition = rememberInfiniteTransition(label = "CardPlayingTransition")
-    val glowAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "glowAlpha"
-    )
-
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
@@ -1036,7 +937,7 @@ fun DarkTrackCard(
         ),
         border = BorderStroke(
             width = if (isCurrent) 1.5.dp else 1.dp,
-            color = if (isCurrent) Color(0xFFFFFFFF).copy(alpha = glowAlpha * 0.6f) else Color(0xFFFFFFFF).copy(alpha = 0.1f)
+            color = if (isCurrent) Color(0xFF38BDF8).copy(alpha = 0.85f) else Color(0xFFFFFFFF).copy(alpha = 0.1f)
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = Modifier
@@ -1262,43 +1163,35 @@ fun DarkTrackCard(
 }
 
 /**
- * Animated 5-bar dancing visualizer for active playing track
+ * Animated dancing visualizer for active playing track (single smooth phase animator)
  */
 @Composable
 fun AnimatedEqualizerBars() {
     val transition = rememberInfiniteTransition(label = "EqualizerAnimation")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 6.28318f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "phase"
+    )
 
-    val bar1Height by transition.animateFloat(
-        initialValue = 4f, targetValue = 18f,
-        animationSpec = infiniteRepeatable(tween(350, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "b1"
-    )
-    val bar2Height by transition.animateFloat(
-        initialValue = 16f, targetValue = 5f,
-        animationSpec = infiniteRepeatable(tween(280, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "b2"
-    )
-    val bar3Height by transition.animateFloat(
-        initialValue = 8f, targetValue = 20f,
-        animationSpec = infiniteRepeatable(tween(420, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "b3"
-    )
-    val bar4Height by transition.animateFloat(
-        initialValue = 18f, targetValue = 6f,
-        animationSpec = infiniteRepeatable(tween(310, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "b4"
-    )
-    val bar5Height by transition.animateFloat(
-        initialValue = 5f, targetValue = 16f,
-        animationSpec = infiniteRepeatable(tween(390, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "b5"
-    )
+    val bar1 = (11f + 7f * kotlin.math.sin(phase)).coerceIn(4f, 18f)
+    val bar2 = (11f + 7f * kotlin.math.sin(phase + 1.6f)).coerceIn(4f, 18f)
+    val bar3 = (11f + 7f * kotlin.math.sin(phase + 3.2f)).coerceIn(4f, 18f)
+    val bar4 = (11f + 7f * kotlin.math.sin(phase + 4.8f)).coerceIn(4f, 18f)
 
     Row(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.Bottom,
-        modifier = Modifier.height(22.dp)
+        modifier = Modifier.height(20.dp)
     ) {
-        Box(modifier = Modifier.width(2.5.dp).height(bar1Height.dp).clip(RoundedCornerShape(1.dp)).background(Color(0xFF38BDF8)))
-        Box(modifier = Modifier.width(2.5.dp).height(bar2Height.dp).clip(RoundedCornerShape(1.dp)).background(Color(0xFF818CF8)))
-        Box(modifier = Modifier.width(2.5.dp).height(bar3Height.dp).clip(RoundedCornerShape(1.dp)).background(Color(0xFFF43F5E)))
-        Box(modifier = Modifier.width(2.5.dp).height(bar4Height.dp).clip(RoundedCornerShape(1.dp)).background(Color(0xFF38BDF8)))
-        Box(modifier = Modifier.width(2.5.dp).height(bar5Height.dp).clip(RoundedCornerShape(1.dp)).background(Color(0xFFA78BFA)))
+        Box(modifier = Modifier.width(2.5.dp).height(bar1.dp).clip(RoundedCornerShape(1.dp)).background(Color(0xFF38BDF8)))
+        Box(modifier = Modifier.width(2.5.dp).height(bar2.dp).clip(RoundedCornerShape(1.dp)).background(Color(0xFF818CF8)))
+        Box(modifier = Modifier.width(2.5.dp).height(bar3.dp).clip(RoundedCornerShape(1.dp)).background(Color(0xFFF43F5E)))
+        Box(modifier = Modifier.width(2.5.dp).height(bar4.dp).clip(RoundedCornerShape(1.dp)).background(Color(0xFF38BDF8)))
     }
 }
 
