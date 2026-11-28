@@ -5,6 +5,9 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - 'app-debug.apk'
+      - '*.md'
 
 jobs:
   build:
@@ -15,6 +18,9 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -98,7 +104,21 @@ jobs:
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          cp app/build/outputs/apk/debug/app-debug.apk ./app-debug.apk
-          git add app-debug.apk
-          git commit -m "chore: update app-debug.apk to v1.0.4 [skip ci]" || echo "No changes to commit"
-          git push
+          cp -f app/build/outputs/apk/debug/app-debug.apk ./app-debug.apk
+          git add -f app-debug.apk
+          if git diff --staged --quiet; then
+            echo "app-debug.apk is already up to date, skipping commit."
+          else
+            git commit -m "chore: auto-update app-debug.apk to v1.0.4 [skip ci]"
+            git pull --rebase origin main || true
+            git push origin HEAD:main
+          fi
+
+      - name: Create or update GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create v1.0.4 app/build/outputs/apk/debug/app-debug.apk \
+            --title "Release v1.0.4" \
+            --notes "Automated GitHub Actions build for v1.0.4 with permanent signing certificate." \
+            --clobber || true
