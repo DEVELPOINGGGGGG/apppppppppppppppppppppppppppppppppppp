@@ -46,8 +46,8 @@ data class ApkDownloadProgress(
 object AppUpdateManager {
     private const val TAG = "AppUpdateManager"
 
-    const val CURRENT_VERSION_NAME = "1.0.4"
-    const val CURRENT_VERSION_CODE = 4
+    const val CURRENT_VERSION_NAME = "1.0.5"
+    const val CURRENT_VERSION_CODE = 5
 
     const val SUPABASE_URL = "https://twxdmzkwrntwipnambko.supabase.co"
     const val SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR3eGRtemt3cm50d2lwbmFtYmtvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ0MDU1MDQsImV4cCI6MjA5OTk4MTUwNH0.mBbsr6fstbffXL00x8z92qEMSm_rPF60tGEx97NNtnw"

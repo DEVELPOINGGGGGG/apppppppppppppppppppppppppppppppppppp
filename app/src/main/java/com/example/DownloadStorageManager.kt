@@ -706,7 +706,7 @@ object DownloadStorageManager {
         return null
     }
 
-    fun syncDownloadsFromDirectory(context: Context) {
+    fun syncDownloadsFromDirectory(context: Context, showToast: Boolean = false) {
         scope.launch {
             try {
                 val db = AppDatabase.getDatabase(context)
@@ -716,7 +716,6 @@ object DownloadStorageManager {
                 val groupedByFile = existingList.groupBy { File(it.localFilePath).name.lowercase() }
                 for ((_, duplicates) in groupedByFile) {
                     if (duplicates.size > 1) {
-                        // Keep the highest quality entry (the one with thumbnail or non-generic artist)
                         val best = duplicates.maxByOrNull {
                             var score = 0
                             if (it.thumbnailUri.isNotBlank()) score += 10
@@ -738,38 +737,60 @@ object DownloadStorageManager {
                 val existingFileNames = updatedList.map { File(it.localFilePath).name.lowercase() }.toSet()
                 val existingTitles = updatedList.map { it.title.trim().lowercase() }.toSet()
 
-                val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                if (downloadsDir.exists() && downloadsDir.isDirectory) {
-                    val files = downloadsDir.listFiles { f ->
-                        f.isFile && (f.name.endsWith(".mp3", ignoreCase = true) ||
-                                     f.name.endsWith(".m4a", ignoreCase = true) ||
-                                     f.name.endsWith(".wav", ignoreCase = true) ||
-                                     f.name.endsWith(".aac", ignoreCase = true))
-                    } ?: emptyArray()
+                var newlyAddedCount = 0
+                val scanDirs = listOf(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+                    File("/storage/emulated/0/Download"),
+                    File("/storage/emulated/0/Music")
+                )
 
-                    for (file in files) {
-                        val fileNameLower = file.name.lowercase()
-                        val titleLower = file.nameWithoutExtension.trim().lowercase()
-                        
-                        if (DeletedTracksStore.isDeleted(context, fileNameLower, titleLower)) {
-                            try { file.delete() } catch (_: Exception) {}
-                            continue
-                        }
+                for (downloadsDir in scanDirs) {
+                    if (downloadsDir.exists() && downloadsDir.isDirectory) {
+                        val files = downloadsDir.listFiles { f ->
+                            f.isFile && (f.name.endsWith(".mp3", ignoreCase = true) ||
+                                         f.name.endsWith(".m4a", ignoreCase = true) ||
+                                         f.name.endsWith(".wav", ignoreCase = true) ||
+                                         f.name.endsWith(".aac", ignoreCase = true))
+                        } ?: emptyArray()
 
-                        if (!existingFileNames.contains(fileNameLower) && !existingTitles.contains(titleLower)) {
-                            saveTrackToRoom(
-                                context = context,
-                                file = file,
-                                title = file.nameWithoutExtension,
-                                artist = "Local Download",
-                                thumbnailUrl = null,
-                                sourceUrl = ""
-                            )
+                        for (file in files) {
+                            val fileNameLower = file.name.lowercase()
+                            val titleLower = file.nameWithoutExtension.trim().lowercase()
+                            
+                            if (DeletedTracksStore.isDeleted(context, fileNameLower, titleLower)) {
+                                try { file.delete() } catch (_: Exception) {}
+                                continue
+                            }
+
+                            if (!existingFileNames.contains(fileNameLower) && !existingTitles.contains(titleLower)) {
+                                saveTrackToRoom(
+                                    context = context,
+                                    file = file,
+                                    title = file.nameWithoutExtension,
+                                    artist = "Local Download",
+                                    thumbnailUrl = null,
+                                    sourceUrl = ""
+                                )
+                                newlyAddedCount++
+                            }
                         }
+                    }
+                }
+
+                if (showToast) {
+                    val finalCount = db.trackDao().getAllTracks().size
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        android.widget.Toast.makeText(context, "Scanned storage: Added $newlyAddedCount new tracks. Total library: $finalCount tracks.", android.widget.Toast.LENGTH_LONG).show()
                     }
                 }
             } catch (e: Exception) {
                 Log.e("DownloadStorageManager", "Sync directory error: ${e.message}")
+                if (showToast) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        android.widget.Toast.makeText(context, "Scan error: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
     }
