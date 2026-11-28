@@ -1,0 +1,6 @@
+{
+  "name": "Music Downloader & Player",
+  "description": "High performance music downloader and offline audio player with background playback, floating miniplayer, and paste link support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
