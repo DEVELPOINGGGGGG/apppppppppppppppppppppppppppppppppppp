@@ -402,4 +402,16 @@ object AppUpdateManager {
             Toast.makeText(context, "Install failed: ${e.localizedMessage ?: "Unknown error"}", Toast.LENGTH_LONG).show()
         }
     }
+
+    fun uninstallOldApp(context: Context) {
+        try {
+            val intent = Intent(Intent.ACTION_DELETE, android.net.Uri.parse("package:com.aistudio.aidownloader.mvpqwz")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to uninstall old app: ${e.message}")
+            Toast.makeText(context, "Could not uninstall old version: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
 }
