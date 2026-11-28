@@ -9,6 +9,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout code
@@ -91,3 +93,12 @@ jobs:
         with:
           name: app-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+
+      - name: Update repository APK for Supabase OTA link
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          cp app/build/outputs/apk/debug/app-debug.apk ./app-debug.apk
+          git add app-debug.apk
+          git commit -m "chore: update app-debug.apk to v1.0.4 [skip ci]" || echo "No changes to commit"
+          git push
