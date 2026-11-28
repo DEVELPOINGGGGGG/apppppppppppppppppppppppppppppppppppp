@@ -195,6 +195,41 @@ object AppUpdateManager {
         }
     }
 
+    fun formatSize(bytes: Long): String {
+        if (bytes <= 0) return "0 MB"
+        val kb = bytes / 1024.0
+        val mb = kb / 1024.0
+        return if (mb >= 1.0) {
+            String.format(java.util.Locale.US, "%.1f MB", mb)
+        } else {
+            String.format(java.util.Locale.US, "%.1f KB", kb)
+        }
+    }
+
+    fun getDownloadedApkFile(context: Context, updateInfo: AppUpdateInfo): File {
+        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val safeFileName = "update_v${updateInfo.versionName.replace("[^a-zA-Z0-9._-]".toRegex(), "_")}.apk"
+        return File(updatesDir, safeFileName)
+    }
+
+    fun sanitizeDownloadUrl(rawUrl: String): String {
+        var url = rawUrl.trim().removeSurrounding("\"").removeSurrounding("'")
+        // Convert GitHub web blob links to raw direct links
+        if (url.contains("github.com") && url.contains("/blob/")) {
+            url = url.replace("github.com", "raw.githubusercontent.com").replace("/blob/", "/")
+        }
+        return url
+    }
+
+    fun installDownloadedApk(context: Context, updateInfo: AppUpdateInfo) {
+        val targetFile = getDownloadedApkFile(context, updateInfo)
+        if (targetFile.exists() && targetFile.length() > 100 * 1024) {
+            installApk(context, targetFile)
+        } else {
+            startApkDownload(context, updateInfo)
+        }
+    }
+
     fun startApkDownload(context: Context, updateInfo: AppUpdateInfo) {
         activeDownloadJob?.cancel()
         activeDownloadJob = scope.launch {
@@ -207,17 +242,27 @@ object AppUpdateManager {
                 isCompleted = false
             )
 
-            val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val safeFileName = "update_v${updateInfo.versionName.replace("[^a-zA-Z0-9._-]".toRegex(), "_")}.apk"
-            val targetFile = File(updatesDir, safeFileName)
+            val targetFile = getDownloadedApkFile(context, updateInfo)
             if (targetFile.exists()) targetFile.delete()
 
             var inputStream: InputStream? = null
             var outputStream: FileOutputStream? = null
 
             try {
+                val directUrl = sanitizeDownloadUrl(updateInfo.apkUrl)
+                Log.i(TAG, "Starting APK download from: $directUrl")
+
+                // Detect GitHub Actions private artifact URLs that require login
+                if (directUrl.contains("/actions/runs/") || directUrl.contains("/artifacts/")) {
+                    throw Exception(
+                        "GitHub Actions artifact links cannot be downloaded directly because GitHub requires a login. Please upload your APK to GitHub Releases or Supabase Storage (Public bucket)!"
+                    )
+                }
+
                 val request = Request.Builder()
-                    .url(updateInfo.apkUrl)
+                    .url(directUrl)
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+                    .header("Accept", "*/*")
                     .build()
 
                 val response = httpClient.newCall(request).execute()
@@ -225,12 +270,22 @@ object AppUpdateManager {
                     throw Exception("Server returned HTTP ${response.code}")
                 }
 
+                val finalUrl = response.request.url.toString()
+                if (finalUrl.contains("/login") || finalUrl.contains("session")) {
+                    throw Exception("The download URL redirected to a login page. A direct public download link is required.")
+                }
+
+                val contentType = response.header("Content-Type")?.lowercase() ?: ""
+                if (contentType.contains("text/html")) {
+                    throw Exception("The download link returned an HTML webpage instead of an APK file. Please use a direct link (e.g. Supabase Storage or GitHub Releases).")
+                }
+
                 val body = response.body ?: throw Exception("Empty response body from server")
                 val totalBytes = body.contentLength()
                 inputStream = body.byteStream()
                 outputStream = FileOutputStream(targetFile)
 
-                val buffer = ByteArray(16 * 1024)
+                val buffer = ByteArray(32 * 1024)
                 var bytesRead: Int
                 var downloaded = 0L
                 var lastSpeedCalcTime = System.currentTimeMillis()
@@ -263,17 +318,43 @@ object AppUpdateManager {
                 }
 
                 outputStream.flush()
+                outputStream.close()
+                outputStream = null
+
+                // Verify file size: An Android app APK is 10MB - 35MB. Anything less than 500KB is an error or webpage!
+                if (targetFile.length() < 500 * 1024) {
+                    val snippet = try { targetFile.readText().take(300) } catch (e: Exception) { "" }
+                    targetFile.delete()
+                    if (snippet.contains("<!DOCTYPE", ignoreCase = true) || snippet.contains("<html", ignoreCase = true) || snippet.contains("login", ignoreCase = true)) {
+                        throw Exception("Received an HTML login/viewer page instead of an APK. Please use a direct public download link from GitHub Releases or Supabase Storage.")
+                    } else {
+                        throw Exception("Downloaded file is too small (${targetFile.length()} bytes). Expected ~22 MB.")
+                    }
+                }
+
+                // Verify APK ZIP signature (0x50, 0x4B, 0x03, 0x04)
+                val isZip = try {
+                    val header = ByteArray(4)
+                    java.io.FileInputStream(targetFile).use { it.read(header) }
+                    header[0] == 0x50.toByte() && header[1] == 0x4B.toByte() &&
+                    header[2] == 0x03.toByte() && header[3] == 0x04.toByte()
+                } catch (e: Exception) { false }
+
+                if (!isZip) {
+                    targetFile.delete()
+                    throw Exception("The downloaded file is not a valid APK package (received corrupt data).")
+                }
 
                 _downloadProgress.value = ApkDownloadProgress(
                     isDownloading = false,
                     bytesDownloaded = downloaded,
-                    totalBytes = totalBytes,
+                    totalBytes = downloaded,
                     progressPercent = 100,
                     speedMbPerSec = currentSpeedMb,
                     isCompleted = true
                 )
 
-                Log.i(TAG, "Download finished! Size=${targetFile.length()} bytes. Prompting install...")
+                Log.i(TAG, "Download finished successfully! Size=${targetFile.length()} bytes. Prompting install...")
 
                 withContext(Dispatchers.Main) {
                     installApk(context, targetFile)
@@ -287,7 +368,7 @@ object AppUpdateManager {
                     error = e.localizedMessage ?: "Download failed"
                 )
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "Download failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "Update error: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             } finally {
                 try { inputStream?.close() } catch (e: Exception) {}
@@ -298,8 +379,8 @@ object AppUpdateManager {
 
     fun installApk(context: Context, apkFile: File) {
         try {
-            if (!apkFile.exists() || apkFile.length() == 0L) {
-                Toast.makeText(context, "Downloaded update file is missing or corrupted.", Toast.LENGTH_SHORT).show()
+            if (!apkFile.exists() || apkFile.length() < 100 * 1024) {
+                Toast.makeText(context, "Downloaded update file is missing or invalid.", Toast.LENGTH_SHORT).show()
                 return
             }
 
