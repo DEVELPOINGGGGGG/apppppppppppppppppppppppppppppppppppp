@@ -172,7 +172,7 @@ class WebAppInterface(
         val cleanThumb = currentVideoThumb
         val safeFilename = "${cleanVideoTitle.replace(Regex("[^a-zA-Z0-9._ -]"), "_").trim()}.mp3"
 
-        DownloadStorageManager.startDownload(
+        DownloadStorageManager.startDownloadWithDuplicateCheck(
             context = context,
             url = url,
             filename = safeFilename,
@@ -218,7 +218,7 @@ class WebAppInterface(
         val cleanThumb = thumbUrl?.takeIf { it.isNotBlank() } ?: currentVideoThumb
         val safeFilename = "${cleanVideoTitle.replace(Regex("[^a-zA-Z0-9._ -]"), "_").trim()}.mp3"
 
-        DownloadStorageManager.startDownload(
+        DownloadStorageManager.startDownloadWithDuplicateCheck(
             context = context,
             url = url,
             filename = safeFilename,

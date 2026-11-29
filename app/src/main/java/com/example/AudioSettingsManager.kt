@@ -118,6 +118,24 @@ object AudioSettingsManager {
     fun setEqualizerPresetIndex(context: Context, index: Int) {
         _equalizerPresetIndex.value = index
         getPrefs(context).edit().putInt(KEY_EQ_PRESET_INDEX, index).apply()
+
+        val presetBands = when (index) {
+            1 -> mapOf(0 to 800, 1 to 500, 2 to 0, 3 to 200, 4 to 300)     // Bass Boost (+8dB sub-bass)
+            2 -> mapOf(0 to 600, 1 to 300, 2 to -100, 3 to 400, 4 to 500)  // Rock
+            3 -> mapOf(0 to 200, 1 to 400, 2 to 100, 3 to -100, 4 to 200)  // Pop
+            4 -> mapOf(0 to 400, 1 to 200, 2 to 0, 3 to 300, 4 to 400)     // Jazz
+            5 -> mapOf(0 to 700, 1 to 400, 2 to 0, 3 to 300, 4 to 600)     // Electronic
+            6 -> mapOf(0 to -200, 1 to 100, 2 to 500, 3 to 600, 4 to 200)  // Vocal
+            else -> mapOf(0 to 0, 1 to 0, 2 to 0, 3 to 0, 4 to 0)          // Flat
+        }
+
+        _bandLevels.value = presetBands
+        try {
+            val json = JSONObject()
+            presetBands.forEach { (k, v) -> json.put(k.toString(), v) }
+            getPrefs(context).edit().putString(KEY_EQ_BAND_LEVELS, json.toString()).apply()
+        } catch (e: Exception) {}
+
         BackgroundAudioService.applyAudioSettings(context)
     }
 

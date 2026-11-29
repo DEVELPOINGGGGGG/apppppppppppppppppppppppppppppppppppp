@@ -54,6 +54,8 @@ fun AppUpdateDialog() {
     val context = LocalContext.current
     val updateInfo by AppUpdateManager.availableUpdate.collectAsState()
     val downloadProgress by AppUpdateManager.downloadProgress.collectAsState()
+    val isInstalling by AppUpdateManager.isInstalling.collectAsState()
+    val installProgress by AppUpdateManager.installProgress.collectAsState()
 
     val currentUpdate = updateInfo ?: return
 
@@ -230,24 +232,6 @@ fun AppUpdateDialog() {
                     }
 
                     Spacer(modifier = Modifier.height(16.dp))
-
-                    if (downloadProgress.isCompleted) {
-                        Button(
-                            onClick = {
-                                AppUpdateManager.startApkDownload(context, currentUpdate)
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().height(48.dp)
-                        ) {
-                            Text(
-                                text = "INSTALL UPDATE",
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                fontSize = 14.sp
-                            )
-                        }
-                    }
 
                 } else {
                     // RELEASE NOTES & INITIAL PROMPT

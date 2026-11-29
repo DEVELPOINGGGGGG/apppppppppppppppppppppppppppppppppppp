@@ -109,7 +109,7 @@ jobs:
           if git diff --staged --quiet; then
             echo "app-debug.apk is already up to date, skipping commit."
           else
-            git commit -m "chore: auto-update app-debug.apk to v1.0.5 [skip ci]"
+            git commit -m "chore: auto-update app-debug.apk to v1.0.6 [skip ci]"
             git pull --rebase origin main || true
             git push origin HEAD:main
           fi
@@ -118,7 +118,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create v1.0.5 app/build/outputs/apk/debug/app-debug.apk \
-            --title "Release v1.0.5" \
-            --notes "Automated GitHub Actions build for v1.0.5 with permanent signing certificate." \
+          gh release create v1.0.6 app/build/outputs/apk/debug/app-debug.apk \
+            --title "Release v1.0.6" \
+            --notes "Automated GitHub Actions build for v1.0.6 with permanent signing certificate." \
             --clobber || true

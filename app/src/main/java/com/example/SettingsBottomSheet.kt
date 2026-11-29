@@ -1,5 +1,8 @@
 package com.example
 
+import android.widget.Toast
+import java.io.File
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
@@ -31,6 +34,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
@@ -72,7 +77,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val PRESETS = listOf("Flat", "Rock", "Pop", "Jazz", "Electronic", "Vocal", "Bass Boost")
 private val FREQUENCY_LABELS = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
@@ -91,6 +98,15 @@ fun SettingsBottomSheet(
     var isEqualizerExpanded by remember { mutableStateOf(false) }
     var isNotificationsExpanded by remember { mutableStateOf(false) }
     var isUpdatesExpanded by remember { mutableStateOf(false) }
+    var isDuplicateCleanerExpanded by remember { mutableStateOf(false) }
+    var infoFreqDialog by remember { mutableStateOf<String?>(null) }
+    val freqDescriptions = mapOf(
+        "60 Hz" to "Sub-Bass & Low End: Controls deep bass rumble, kick drums, and electronic sub-bass frequencies.",
+        "230 Hz" to "Punch & Warmth: Controls bass guitar body, rhythm section, and overall musical warmth.",
+        "910 Hz" to "Midrange & Vocals: Controls lead vocals clarity, acoustic guitar body, and snare punch.",
+        "3.6 kHz" to "Presence & Attack: Controls vocal sharpness, guitar bite, and instrument definition.",
+        "14 kHz" to "Brilliance & Air: Controls high-end shimmer, cymbals, air, and ultra-high clarity."
+    )
 
     val volumePercent by AudioSettingsManager.volumePercent.collectAsState()
     val bassMultiplier by AudioSettingsManager.bassMultiplier.collectAsState()
@@ -695,8 +711,112 @@ fun SettingsBottomSheet(
                 }
             }
 
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // SECTION 5: DUPLICATE SONG CLEANER
+            ExpandableSectionCard(
+                title = "Duplicate Song Cleaner",
+                subtitle = "Detect and clean duplicate song titles or copies",
+                icon = Icons.Default.ContentCopy,
+                isExpanded = isDuplicateCleanerExpanded,
+                onToggle = { isDuplicateCleanerExpanded = !isDuplicateCleanerExpanded }
+            ) {
+                Column {
+                    Text(
+                        text = "Scans your library for identical titles or copied files (e.g. song.mp3 vs song (1).mp3) and removes duplicates.",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = {
+                            coroutineScope.launch(Dispatchers.IO) {
+                                try {
+                                    val db = AppDatabase.getDatabase(context)
+                                    val allTracks = db.trackDao().getAllTracks()
+                                    val grouped = allTracks.groupBy { it.title.lowercase().replace(Regex("[^a-z0-9]"), "").take(18) }
+                                    var removedCount = 0
+                                    grouped.forEach { entry ->
+                                        val tracks = entry.value
+                                        if (tracks.size > 1) {
+                                            val duplicates = tracks.drop(1)
+                                            for (dup in duplicates) {
+                                                try {
+                                                    val file = File(dup.localFilePath)
+                                                    if (file.exists()) file.delete()
+                                                } catch (_: Exception) {}
+                                                db.trackDao().deleteTrack(dup)
+                                                removedCount++
+                                            }
+                                        }
+                                    }
+                                    withContext(Dispatchers.Main) {
+                                        if (removedCount > 0) {
+                                            Toast.makeText(context, "Removed $removedCount duplicate tracks.", Toast.LENGTH_LONG).show()
+                                        } else {
+                                            Toast.makeText(context, "No duplicate musics found.", Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                } catch (e: Exception) {
+                                    withContext(Dispatchers.Main) {
+                                        Toast.makeText(context, "Scan error: ${e.message}", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Scan & Clean Duplicate Songs",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(30.dp))
         }
+    }
+
+    if (infoFreqDialog != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { infoFreqDialog = null },
+            title = {
+                Text(
+                    text = "Frequency Band: $infoFreqDialog",
+                    color = Color(0xFFE2E8F0),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = freqDescriptions[infoFreqDialog] ?: "Adjusts audio gain for this frequency range.",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { infoFreqDialog = null }) {
+                    Text(text = "GOT IT", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                }
+            },
+            containerColor = Color(0xFF1E293B),
+            shape = RoundedCornerShape(16.dp)
+        )
     }
 }
 

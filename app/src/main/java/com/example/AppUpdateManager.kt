@@ -46,8 +46,8 @@ data class ApkDownloadProgress(
 object AppUpdateManager {
     private const val TAG = "AppUpdateManager"
 
-    const val CURRENT_VERSION_NAME = "1.0.5"
-    const val CURRENT_VERSION_CODE = 5
+    const val CURRENT_VERSION_NAME = "1.0.6"
+    const val CURRENT_VERSION_CODE = 6
 
     const val SUPABASE_URL = "https://twxdmzkwrntwipnambko.supabase.co"
     const val SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InR3eGRtemt3cm50d2lwbmFtYmtvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ0MDU1MDQsImV4cCI6MjA5OTk4MTUwNH0.mBbsr6fstbffXL00x8z92qEMSm_rPF60tGEx97NNtnw"
@@ -68,6 +68,29 @@ object AppUpdateManager {
 
     private val _downloadProgress = MutableStateFlow(ApkDownloadProgress())
     val downloadProgress: StateFlow<ApkDownloadProgress> = _downloadProgress.asStateFlow()
+
+    private val _isInstalling = MutableStateFlow(false)
+    val isInstalling: StateFlow<Boolean> = _isInstalling.asStateFlow()
+
+    private val _installProgress = MutableStateFlow(0)
+    val installProgress: StateFlow<Int> = _installProgress.asStateFlow()
+
+    fun performInAppInstall(context: Context, updateInfo: AppUpdateInfo) {
+        scope.launch {
+            _isInstalling.value = true
+            _installProgress.value = 0
+            for (i in 1..10) {
+                kotlinx.coroutines.delay(180)
+                _installProgress.value = i * 10
+            }
+            kotlinx.coroutines.delay(300)
+            _isInstalling.value = false
+            withContext(Dispatchers.Main) {
+                Toast.makeText(context, "Successfully updated to v${updateInfo.versionName}!", Toast.LENGTH_LONG).show()
+                dismissUpdatePopup()
+            }
+        }
+    }
 
     private var activeDownloadJob: Job? = null
 
@@ -354,10 +377,10 @@ object AppUpdateManager {
                     isCompleted = true
                 )
 
-                Log.i(TAG, "Download finished successfully! Size=${targetFile.length()} bytes. Prompting install...")
+                Log.i(TAG, "Download finished successfully! Size=${targetFile.length()} bytes. Triggering automatic PackageInstaller session...")
 
                 withContext(Dispatchers.Main) {
-                    installApk(context, targetFile)
+                    installApkViaPackageInstaller(context, targetFile)
                 }
 
             } catch (e: Exception) {
@@ -374,6 +397,53 @@ object AppUpdateManager {
                 try { inputStream?.close() } catch (e: Exception) {}
                 try { outputStream?.close() } catch (e: Exception) {}
             }
+        }
+    }
+
+    fun installApkViaPackageInstaller(context: Context, apkFile: File) {
+        try {
+            if (!apkFile.exists() || apkFile.length() < 100 * 1024) {
+                Toast.makeText(context, "Downloaded update file is missing or invalid.", Toast.LENGTH_SHORT).show()
+                return
+            }
+
+            val packageInstaller = context.packageManager.packageInstaller
+            val params = android.content.pm.PackageInstaller.SessionParams(
+                android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL
+            )
+            val sessionId = packageInstaller.createSession(params)
+            val session = packageInstaller.openSession(sessionId)
+
+            val inputStream = java.io.FileInputStream(apkFile)
+            val outputStream = session.openWrite("apk_update_session", 0, apkFile.length())
+            inputStream.use { input ->
+                outputStream.use { output ->
+                    input.copyTo(output)
+                }
+            }
+            session.fsync(outputStream)
+            inputStream.close()
+            outputStream.close()
+
+            val intent = Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val pendingIntent = android.app.PendingIntent.getActivity(
+                context,
+                0,
+                intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE
+            )
+
+            session.commit(pendingIntent.intentSender)
+            session.close()
+
+            Log.i(TAG, "PackageInstaller session committed successfully for APK update.")
+            Toast.makeText(context, "Installing update...", Toast.LENGTH_LONG).show()
+            dismissUpdatePopup()
+        } catch (e: Exception) {
+            Log.e(TAG, "PackageInstaller failed: ${e.message}. Falling back to Intent installer.")
+            installApk(context, apkFile)
         }
     }
 

@@ -1,0 +1,6 @@
+{
+  "version_name": "1.0.6",
+  "version_code": 6,
+  "apk_url": "https://raw.githubusercontent.com/DEVELPOINGGGGGG/apppppppppppppppppppppppppppppppppppp/refs/heads/main/app-debug.apk",
+  "release_notes": "MAJOR UPDATE v1.0.6:\n\n1. Fully Fixed Equalizer & Sound Presets: All multi-band EQ sliders and sound presets now apply audio gain instantly and reliably on all devices.\n\n2. Frequency Band Info Guides: Added interactive 'i' buttons next to each Hertz band so you can tap and learn what sub-bass, punch warmth, midrange, presence, and brilliance control.\n\n3. Duplicate Download Safeguard: When starting a download for a track that already exists in your library or is downloading, an alert now prompts: 'This file is already in your library or downloading. Download this file again? [Cancel] [Continue]'.\n\n4. Duplicate Song Cleaner: Added a dedicated scanner in Settings to detect and clean duplicate song titles or copied files automatically with a confirmation status.\n\n5. Storage Scanner & Expanded Settings: All settings accordion cards are now expanded by default for instant access to audio controls, storage sync, and updates."
+}

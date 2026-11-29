@@ -1136,7 +1136,7 @@ fun MainAppScreen(
                     },
                     onDirectDownload = { url ->
                         val cleanName = "Pasted_Song_${System.currentTimeMillis() % 10000}.mp3"
-                        DownloadStorageManager.startDownload(
+                        DownloadStorageManager.startDownloadWithDuplicateCheck(
                             context = context,
                             url = url,
                             filename = cleanName,
@@ -1154,6 +1154,50 @@ fun MainAppScreen(
             }
 
             AppUpdateDialog()
+
+            val pendingDuplicate by DownloadStorageManager.pendingDuplicateDownload.collectAsState()
+            if (pendingDuplicate != null) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { DownloadStorageManager.clearPendingDuplicate() },
+                    title = {
+                        Text(text = "Already Downloaded / Downloading", color = Color(0xFFE2E8F0), fontWeight = FontWeight.Bold)
+                    },
+                    text = {
+                        Text(
+                            text = "This file ('${pendingDuplicate?.title}') is already in your library or currently downloading. Do you want to download this file again?",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
+                        )
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            val item = pendingDuplicate!!
+                            DownloadStorageManager.clearPendingDuplicate()
+                            DownloadStorageManager.startDownload(
+                                context = context,
+                                url = item.url,
+                                filename = item.filename,
+                                title = item.title,
+                                artist = item.artist,
+                                thumbnailUrl = item.thumbnailUrl
+                            )
+                            Toast.makeText(context, "📥 Downloading track again...", Toast.LENGTH_SHORT).show()
+                        }) {
+                            Text(text = "CONTINUE", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            DownloadStorageManager.clearPendingDuplicate()
+                        }) {
+                            Text(text = "CANCEL", color = Color(0xFF94A3B8))
+                        }
+                    },
+                    containerColor = Color(0xFF1E293B),
+                    shape = RoundedCornerShape(16.dp)
+                )
+            }
         }
     }
 }

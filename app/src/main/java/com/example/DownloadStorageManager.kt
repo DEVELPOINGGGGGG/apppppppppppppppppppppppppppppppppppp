@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -102,6 +103,56 @@ object DownloadStorageManager {
             }
         }
     }
+
+data class PendingDuplicateDownload(
+    val url: String,
+    val filename: String,
+    val title: String,
+    val artist: String,
+    val thumbnailUrl: String?
+)
+
+private val _pendingDuplicateDownload = MutableStateFlow<PendingDuplicateDownload?>(null)
+val pendingDuplicateDownload: StateFlow<PendingDuplicateDownload?> = _pendingDuplicateDownload.asStateFlow()
+
+fun clearPendingDuplicate() {
+    _pendingDuplicateDownload.value = null
+}
+
+fun startDownloadWithDuplicateCheck(
+    context: Context,
+    url: String,
+    filename: String,
+    title: String? = null,
+    artist: String? = null,
+    thumbnailUrl: String? = null,
+    onStarted: (String) -> Unit = {}
+) {
+    scope.launch {
+        try {
+            val rawTitle = title?.trim()?.takeIf { it.isNotBlank() } ?: filename.removeSuffix(".mp3").replace("_", " ")
+            val db = AppDatabase.getDatabase(context)
+            val existing = db.trackDao().getAllTracks()
+            val isDuplicated = existing.any { it.title.equals(rawTitle, ignoreCase = true) || File(it.localFilePath).name.equals(filename, ignoreCase = true) }
+            val isDownloading = _activeDownloads.value.values.any { it.title.equals(rawTitle, ignoreCase = true) || it.filename.equals(filename, ignoreCase = true) }
+
+            if (isDuplicated || isDownloading) {
+                _pendingDuplicateDownload.value = PendingDuplicateDownload(
+                    url = url,
+                    filename = filename,
+                    title = rawTitle,
+                    artist = artist ?: "Music Downloader",
+                    thumbnailUrl = thumbnailUrl
+                )
+                return@launch
+            }
+
+            startDownload(context, url, filename, title, artist, thumbnailUrl, onStarted)
+        } catch (e: Exception) {
+            startDownload(context, url, filename, title, artist, thumbnailUrl, onStarted)
+        }
+    }
+}
 
     fun startDownload(
         context: Context,
