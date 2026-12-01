@@ -202,9 +202,14 @@ class MainActivity : ComponentActivity(), BackgroundAudioService.PlaybackControl
 
     override fun onResume() {
         super.onResume()
-        if (OverlayDownloadManager.isOverlayActive.value &&
-            System.currentTimeMillis() - OverlayDownloadManager.lastOverlayStartedAtMs > 1500L
-        ) {
+        if (System.currentTimeMillis() - OverlayDownloadManager.lastOverlayStartedAtMs > 600L) {
+            OverlayDownloadService.stopOverlay(this)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && System.currentTimeMillis() - OverlayDownloadManager.lastOverlayStartedAtMs > 600L) {
             OverlayDownloadService.stopOverlay(this)
         }
     }
@@ -301,7 +306,7 @@ class MainActivity : ComponentActivity(), BackgroundAudioService.PlaybackControl
                     if (window.AndroidBridge && window.AndroidBridge.updateCurrentVideoMeta) {
                         window.AndroidBridge.updateCurrentVideoMeta('$escapedTitle', '$escapedChannel', '');
                     }
-                    var pasteAndStartUrlDownload = function(targetUrl) {
+                    var pasteAndStartUrlDownload = function(targetUrl, vidId, vidTitle, vidAuthor, vidThumb) {
                         if (typeof switchMode === 'function') {
                             switchMode('url');
                         }
@@ -313,11 +318,23 @@ class MainActivity : ComponentActivity(), BackgroundAudioService.PlaybackControl
                             input.dispatchEvent(new Event('input', { bubbles: true }));
                             input.dispatchEvent(new Event('change', { bubbles: true }));
                         }
+                        if (window.AndroidBridge && window.AndroidBridge.updateCurrentVideoMeta) {
+                            window.AndroidBridge.updateCurrentVideoMeta(
+                                vidTitle || '$escapedTitle',
+                                vidAuthor || '$escapedChannel',
+                                vidThumb || ''
+                            );
+                        }
                         if (typeof runBg !== 'undefined') {
                             runBg = false;
                         }
                         if (typeof startProcess === 'function') {
-                            startProcess();
+                            startProcess(
+                                vidTitle || '$escapedTitle',
+                                vidAuthor || '$escapedChannel',
+                                vidThumb || '',
+                                vidId || null
+                            );
                         } else {
                             var fetchBtn = document.getElementById('fetchBtn');
                             if (fetchBtn) fetchBtn.click();
@@ -326,16 +343,32 @@ class MainActivity : ComponentActivity(), BackgroundAudioService.PlaybackControl
 
                     var directLink = '$directUrl';
                     if (directLink && directLink.length > 5) {
-                        pasteAndStartUrlDownload(directLink);
+                        var matchId = directLink.match(/(?:v=|youtu\.be\/|shorts\/)([a-zA-Z0-9_-]{11})/);
+                        var extractedId = matchId ? matchId[1] : null;
+                        var extractedThumb = extractedId ? ('https://img.youtube.com/vi/' + extractedId + '/hqdefault.jpg') : '';
+                        pasteAndStartUrlDownload(directLink, extractedId, '$escapedTitle', '$escapedChannel', extractedThumb);
                     } else {
                         var query = '$escapedTitle' + ('$escapedChannel' ? (' ' + '$escapedChannel') : '');
                         var apiBase = (typeof API !== 'undefined' && API) ? API : 'https://aichatbot12321-transaltor.hf.space';
-                        fetch(apiBase + '/api/downloader-search?q=' + encodeURIComponent(query))
+                        fetch(apiBase + '/api/downloader-search', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ q: query, token: '' })
+                        })
                             .then(function(res) { return res.json(); })
                             .then(function(data) {
-                                if (data && data.items && data.items.length > 0 && data.items[0].id) {
-                                    var ytUrl = 'https://www.youtube.com/watch?v=' + data.items[0].id;
-                                    pasteAndStartUrlDownload(ytUrl);
+                                var list = (data && data.results) ? data.results : ((data && data.items) ? data.items : []);
+                                if (list && list.length > 0 && list[0].id) {
+                                    var item = list[0];
+                                    var ytUrl = 'https://www.youtube.com/watch?v=' + item.id;
+                                    var ytThumb = item.thumbnail || ('https://img.youtube.com/vi/' + item.id + '/hqdefault.jpg');
+                                    pasteAndStartUrlDownload(
+                                        ytUrl,
+                                        item.id,
+                                        item.title || '$escapedTitle',
+                                        item.uploader || item.channel || '$escapedChannel',
+                                        ytThumb
+                                    );
                                 } else if (typeof dlSearchQuery !== 'undefined' && typeof executeSearch === 'function') {
                                     if (typeof switchMode === 'function') switchMode('search');
                                     var sInput = document.getElementById('dlSearchInput');

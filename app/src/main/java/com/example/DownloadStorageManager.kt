@@ -23,11 +23,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStreamReader
 import java.io.RandomAccessFile
 import java.net.URL
 import java.util.UUID
@@ -1049,6 +1054,399 @@ object DownloadStorageManager {
     private fun sanitizeFilename(name: String): String {
         return name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
     }
+
+    /**
+     * YT-DLP Direct Overlay Download Mode:
+     * 1. Resolves the YouTube video ID, title, author, and YouTube thumbnail URL (https://img.youtube.com/vi/<id>/hqdefault.jpg).
+     * 2. Extracts the direct .m4a (audio/mp4) stream without FFmpeg via YT-DLP Innertube (with seamless fallback).
+     * 3. Downloads the .m4a stream with live progress in _activeDownloads (and 3x Multi-Threaded Speed Booster),
+     *    renames the completed .m4a file directly to .mp3, and saves it with the YouTube video thumbnail.
+     */
+    fun startYtDlpOverlayDownload(
+        context: Context,
+        video: DetectedYouTubeVideo
+    ) {
+        val downloadId = System.currentTimeMillis() + (1000..9999).random()
+        val initialTitle = video.title.ifBlank { "YouTube Audio" }.trim()
+        val initialBase = sanitizeFilename(initialTitle).trim('_').ifBlank { "YouTube_Audio_$downloadId" }
+        val initialFilename = "$initialBase.mp3"
+        val boostThreads = if (AudioSettingsManager.multiThreadBoostEnabled.value) 3 else 1
+
+        _activeDownloads.value = _activeDownloads.value + (downloadId to DownloadItemInfo(
+            downloadId = downloadId,
+            title = "⚡ [YT-DLP] $initialTitle",
+            filename = initialFilename,
+            artist = video.author.ifBlank { "YouTube" },
+            thumbnailUrl = null,
+            progress = 3,
+            threadsActive = boostThreads
+        ))
+
+        val job = scope.launch {
+            try {
+                // Step 1: Resolve YouTube videoId, title, author, and YouTube thumbnail
+                var videoId = extractYtId(video.videoUrl)
+                var resolvedTitle = initialTitle
+                var resolvedAuthor = video.author.ifBlank { "YouTube" }
+
+                if (videoId == null) {
+                    val searchQuery = "$initialTitle ${video.author}".trim()
+                    val payload = JSONObject().apply {
+                        put("q", searchQuery)
+                        put("token", "")
+                    }
+                    val req = Request.Builder()
+                        .url("https://aichatbot12321-transaltor.hf.space/api/downloader-search")
+                        .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .build()
+                    try {
+                        okHttpClient.newCall(req).execute().use { resp ->
+                            val bodyStr = resp.body?.string() ?: ""
+                            if (resp.isSuccessful && bodyStr.isNotBlank()) {
+                                val json = JSONObject(bodyStr)
+                                val items = json.optJSONArray("items")
+                                if (items != null && items.length() > 0) {
+                                    val first = items.getJSONObject(0)
+                                    val id = first.optString("id", "").trim()
+                                    if (id.isNotBlank()) {
+                                        videoId = id
+                                        resolvedTitle = first.optString("title", resolvedTitle).trim().ifBlank { resolvedTitle }
+                                        resolvedAuthor = first.optString("author", resolvedAuthor).trim().ifBlank { resolvedAuthor }
+                                    }
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w("DownloadStorageManager", "YT-DLP search resolve error: ${e.message}")
+                    }
+                }
+
+                val finalVideoId = videoId
+                val ytWatchUrl = if (!finalVideoId.isNullOrBlank()) {
+                    "https://www.youtube.com/watch?v=$finalVideoId"
+                } else {
+                    video.videoUrl ?: ""
+                }
+                val ytThumbUrl = if (!finalVideoId.isNullOrBlank()) {
+                    "https://img.youtube.com/vi/$finalVideoId/hqdefault.jpg"
+                } else null
+
+                val safeBaseName = sanitizeFilename(resolvedTitle).trim('_').ifBlank { "YouTube_Audio_$downloadId" }
+                val finalMp3Filename = "$safeBaseName.mp3"
+
+                DeletedTracksStore.unmarkIfRedownloaded(context, finalMp3Filename, resolvedTitle)
+
+                // Update active download entry with resolved YouTube title and thumbnail
+                _activeDownloads.value[downloadId]?.let { cur ->
+                    _activeDownloads.value = _activeDownloads.value + (downloadId to cur.copy(
+                        title = "⚡ [YT-DLP] $resolvedTitle",
+                        filename = finalMp3Filename,
+                        artist = resolvedAuthor,
+                        thumbnailUrl = ytThumbUrl,
+                        progress = 8
+                    ))
+                }
+
+                // Step 2: Try direct YT-DLP Innertube .m4a (audio/mp4, no FFmpeg) stream extraction
+                var directM4aUrl: String? = null
+                if (!finalVideoId.isNullOrBlank()) {
+                    directM4aUrl = extractDirectM4aStreamViaInnertube(finalVideoId)
+                }
+
+                val appMusicDir = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir
+                if (!appMusicDir.exists()) appMusicDir.mkdirs()
+
+                // Download as .m4a first (without FFmpeg) and then rename to .mp3
+                val tempM4aFile = File(appMusicDir, "${safeBaseName}_${downloadId}.m4a")
+                val targetMp3File = File(appMusicDir, finalMp3Filename)
+
+                var downloadedSuccessfully = false
+
+                if (!directM4aUrl.isNullOrBlank()) {
+                    downloadedSuccessfully = downloadStreamToM4aWithProgress(
+                        downloadId = downloadId,
+                        streamUrl = directM4aUrl,
+                        tempM4aFile = tempM4aFile
+                    )
+                }
+
+                // Step 3: If direct Innertube .m4a stream was restricted on this network, use backend stream into .m4a -> .mp3 with live progress
+                if (!downloadedSuccessfully && ytWatchUrl.isNotBlank()) {
+                    val fallbackStreamUrl = resolveStreamViaBackendWithProgress(downloadId, ytWatchUrl, resolvedTitle)
+                    if (!fallbackStreamUrl.isNullOrBlank()) {
+                        downloadedSuccessfully = downloadStreamToM4aWithProgress(
+                            downloadId = downloadId,
+                            streamUrl = fallbackStreamUrl,
+                            tempM4aFile = tempM4aFile
+                        )
+                    }
+                }
+
+                if (!downloadedSuccessfully || !tempM4aFile.exists() || tempM4aFile.length() == 0L) {
+                    try { tempM4aFile.delete() } catch (_: Exception) {}
+                    _activeDownloads.value = _activeDownloads.value - downloadId
+                    directDownloadJobs.remove(downloadId)
+                    Handler(Looper.getMainLooper()).post {
+                        Toast.makeText(context, "⚠️ Could not download: $resolvedTitle", Toast.LENGTH_SHORT).show()
+                    }
+                    return@launch
+                }
+
+                // Step 4: Rename the downloaded .m4a file directly to .mp3 (no FFmpeg conversion!)
+                if (targetMp3File.exists()) targetMp3File.delete()
+                val renamed = tempM4aFile.renameTo(targetMp3File)
+                if (!renamed || !targetMp3File.exists() || targetMp3File.length() == 0L) {
+                    tempM4aFile.copyTo(targetMp3File, overwrite = true)
+                    tempM4aFile.delete()
+                }
+
+                // Copy to public Downloads directory as .mp3
+                try {
+                    val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    if (publicDir != null && publicDir.exists()) {
+                        val publicFile = File(publicDir, finalMp3Filename)
+                        targetMp3File.copyTo(publicFile, overwrite = true)
+                        MediaScannerConnection.scanFile(context, arrayOf(publicFile.absolutePath), null, null)
+                    }
+                } catch (_: Exception) {}
+
+                MediaScannerConnection.scanFile(context, arrayOf(targetMp3File.absolutePath), null, null)
+
+                // Step 5: Save track to Room Database with the YouTube Video Thumbnail
+                saveTrackToRoom(
+                    context = context,
+                    file = targetMp3File,
+                    title = resolvedTitle,
+                    artist = resolvedAuthor,
+                    thumbnailUrl = ytThumbUrl,
+                    sourceUrl = ytWatchUrl
+                )
+
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(context, "✅ YT-DLP Download Complete: $resolvedTitle", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                Log.e("DownloadStorageManager", "YT-DLP overlay download failed: ${e.message}", e)
+            } finally {
+                _activeDownloads.value = _activeDownloads.value - downloadId
+                directDownloadJobs.remove(downloadId)
+            }
+        }
+        directDownloadJobs[downloadId] = job
+    }
+
+    private fun extractYtId(url: String?): String? {
+        if (url.isNullOrBlank()) return null
+        val m = java.util.regex.Pattern.compile(
+            "(?:youtube\\.com/(?:watch\\?v=|shorts/|live/)|youtu\\.be/)([A-Za-z0-9_-]{11})",
+            java.util.regex.Pattern.CASE_INSENSITIVE
+        ).matcher(url)
+        return if (m.find()) m.group(1) else null
+    }
+
+    /**
+     * Queries YouTube Innertube player endpoint (ANDROID_VR / IOS clients used by yt-dlp)
+     * to extract a direct .m4a (audio/mp4, itag 140) audio stream URL without FFmpeg.
+     */
+    private fun extractDirectM4aStreamViaInnertube(videoId: String): String? {
+        val clients = listOf(
+            Triple("ANDROID_VR", "1.60.19", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"),
+            Triple("IOS", "19.45.4", "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)")
+        )
+        for ((clientName, clientVersion, ua) in clients) {
+            try {
+                val payload = JSONObject().apply {
+                    put("videoId", videoId)
+                    put("contentCheckOk", true)
+                    put("racyCheckOk", true)
+                    put("context", JSONObject().apply {
+                        put("client", JSONObject().apply {
+                            put("clientName", clientName)
+                            put("clientVersion", clientVersion)
+                            put("hl", "en")
+                            put("gl", "US")
+                        })
+                    })
+                }
+                val req = Request.Builder()
+                    .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                    .header("User-Agent", ua)
+                    .header("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+
+                okHttpClient.newCall(req).execute().use { resp ->
+                    val bodyStr = resp.body?.string() ?: ""
+                    if (resp.isSuccessful && bodyStr.isNotBlank()) {
+                        val json = JSONObject(bodyStr)
+                        val streamingData = json.optJSONObject("streamingData")
+                        val adaptive = streamingData?.optJSONArray("adaptiveFormats")
+                        if (adaptive != null) {
+                            var bestM4aUrl: String? = null
+                            var bestBitrate = 0
+                            for (i in 0 until adaptive.length()) {
+                                val fmt = adaptive.getJSONObject(i)
+                                val mime = fmt.optString("mimeType", "")
+                                val url = fmt.optString("url", "")
+                                val itag = fmt.optInt("itag", 0)
+                                val bitrate = fmt.optInt("bitrate", 0)
+                                if (url.startsWith("http") && (itag == 140 || mime.startsWith("audio/mp4", ignoreCase = true))) {
+                                    if (itag == 140 || bitrate > bestBitrate) {
+                                        bestM4aUrl = url
+                                        bestBitrate = bitrate
+                                        if (itag == 140) break
+                                    }
+                                }
+                            }
+                            if (!bestM4aUrl.isNullOrBlank()) {
+                                return bestM4aUrl
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    private fun resolveStreamViaBackendWithProgress(
+        downloadId: Long,
+        ytUrl: String,
+        title: String
+    ): String? {
+        return try {
+            val payload = JSONObject().apply {
+                put("url", ytUrl)
+            }
+            val req = Request.Builder()
+                .url("https://aichatbot12321-transaltor.hf.space/api/run-downloader")
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+
+            var finalFilePath: String? = null
+            okHttpClient.newCall(req).execute().use { resp ->
+                val stream = resp.body?.byteStream() ?: return null
+                BufferedReader(InputStreamReader(stream)).use { reader ->
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null) {
+                        val trimmed = line?.trim() ?: continue
+                        if (!trimmed.startsWith("data:")) continue
+                        val jsonStr = trimmed.removePrefix("data:").trim()
+                        if (jsonStr.isBlank()) continue
+                        try {
+                            val data = JSONObject(jsonStr)
+                            if (data.has("percent")) {
+                                val pct = data.optInt("percent", 10).coerceIn(5, 90)
+                                val scaledPct = (10 + (pct * 0.45)).toInt().coerceIn(10, 55)
+                                _activeDownloads.value[downloadId]?.let { cur ->
+                                    _activeDownloads.value = _activeDownloads.value + (downloadId to cur.copy(
+                                        progress = scaledPct
+                                    ))
+                                }
+                            }
+                            val text = data.optString("text", "")
+                            if (text.contains("FINAL_LINK:")) {
+                                finalFilePath = text.substringAfter("FINAL_LINK:").trim()
+                            }
+                        } catch (_: Exception) {}
+                    }
+                }
+            }
+            if (!finalFilePath.isNullOrBlank()) {
+                val encFile = java.net.URLEncoder.encode(finalFilePath, "UTF-8")
+                val encTitle = java.net.URLEncoder.encode(title, "UTF-8")
+                "https://aichatbot12321-transaltor.hf.space/api/download-media?url=$encFile&title=$encTitle"
+            } else null
+        } catch (e: Exception) {
+            Log.w("DownloadStorageManager", "Backend YT-DLP stream resolve error: ${e.message}")
+            null
+        }
+    }
+
+    private suspend fun downloadStreamToM4aWithProgress(
+        downloadId: Long,
+        streamUrl: String,
+        tempM4aFile: File
+    ): Boolean {
+        val userAgent = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        return try {
+            if (AudioSettingsManager.multiThreadBoostEnabled.value) {
+                val multiSuccess = tryMultiThreadedDownload(
+                    url = streamUrl,
+                    userAgent = userAgent,
+                    tempFile = tempM4aFile,
+                    downloadId = downloadId,
+                    threadCount = 3
+                )
+                if (multiSuccess && tempM4aFile.exists() && tempM4aFile.length() > 0L) {
+                    return true
+                }
+            }
+
+            val request = Request.Builder()
+                .url(streamUrl)
+                .header("User-Agent", userAgent)
+                .header("Accept", "*/*")
+                .build()
+
+            okHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return false
+                val body = response.body ?: return false
+                val totalBytes = body.contentLength()
+                var bytesDownloaded = 0L
+                var prevBytes = 0L
+                var prevTime = System.currentTimeMillis()
+                var smoothedSpeed = 0L
+
+                body.byteStream().use { input ->
+                    FileOutputStream(tempM4aFile).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var read = 0
+                        while (input.read(buffer).also { read = it } != -1) {
+                            if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
+                                tempM4aFile.delete()
+                                return false
+                            }
+                            output.write(buffer, 0, read)
+                            bytesDownloaded += read
+
+                            val now = System.currentTimeMillis()
+                            val dt = (now - prevTime) / 1000.0
+                            if (dt >= 0.25) {
+                                val instantSpeed = ((bytesDownloaded - prevBytes) / dt).toLong()
+                                smoothedSpeed = if (smoothedSpeed > 0L) {
+                                    ((smoothedSpeed * 0.7) + (instantSpeed * 0.3)).toLong()
+                                } else {
+                                    instantSpeed
+                                }
+                                prevBytes = bytesDownloaded
+                                prevTime = now
+
+                                val progress = if (totalBytes > 0L) {
+                                    ((bytesDownloaded * 100) / totalBytes).toInt().coerceIn(1, 99)
+                                } else {
+                                    65
+                                }
+                                _activeDownloads.value[downloadId]?.let { cur ->
+                                    _activeDownloads.value = _activeDownloads.value + (downloadId to cur.copy(
+                                        progress = progress,
+                                        bytesDownloaded = bytesDownloaded,
+                                        bytesTotal = if (totalBytes > 0L) totalBytes else bytesDownloaded,
+                                        speedBytesPerSec = smoothedSpeed,
+                                        threadsActive = 1
+                                    ))
+                                }
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+            }
+            tempM4aFile.exists() && tempM4aFile.length() > 0L
+        } catch (_: Exception) {
+            false
+        }
+    }
 }
 
 object DeletedTracksStore {
@@ -1069,5 +1467,16 @@ object DeletedTracksStore {
         val fnLower = filename.lowercase().trim()
         val tLower = title.lowercase().trim()
         return (fnLower.isNotBlank() && set.contains(fnLower)) || (tLower.isNotBlank() && set.contains(tLower))
+    }
+
+    fun unmarkIfRedownloaded(context: Context, filename: String, title: String) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val currentSet = prefs.getStringSet(KEY_DELETED_SET, emptySet())?.toMutableSet() ?: return
+        var changed = false
+        if (filename.isNotBlank() && currentSet.remove(filename.lowercase().trim())) changed = true
+        if (title.isNotBlank() && currentSet.remove(title.lowercase().trim())) changed = true
+        if (changed) {
+            prefs.edit().putStringSet(KEY_DELETED_SET, currentSet).apply()
+        }
     }
 }

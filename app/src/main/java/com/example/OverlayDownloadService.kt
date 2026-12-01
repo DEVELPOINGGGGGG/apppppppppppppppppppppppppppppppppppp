@@ -84,11 +84,20 @@ class OverlayDownloadService : Service() {
         }
 
         fun stopOverlay(context: Context) {
-            if (!OverlayDownloadManager.isOverlayActive.value) return
+            OverlayDownloadManager.setOverlayActive(false)
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.cancel(NOTIFICATION_ID)
+            } catch (_: Exception) {}
+            try {
+                val stopIntent = Intent(context, OverlayDownloadService::class.java).apply {
+                    action = ACTION_STOP_OVERLAY
+                }
+                context.startService(stopIntent)
+            } catch (_: Exception) {}
             try {
                 context.stopService(Intent(context, OverlayDownloadService::class.java))
             } catch (_: Exception) {}
-            OverlayDownloadManager.setOverlayActive(false)
         }
     }
 
@@ -121,14 +130,26 @@ class OverlayDownloadService : Service() {
             ACTION_STOP_OVERLAY -> {
                 OverlayDownloadManager.setOverlayActive(false)
                 removeFloatingViews()
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                try {
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                } catch (_: Exception) {}
+                try {
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    nm?.cancel(NOTIFICATION_ID)
+                } catch (_: Exception) {}
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_STOP_AND_OPEN_APP -> {
                 OverlayDownloadManager.setOverlayActive(false)
                 removeFloatingViews()
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                try {
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                } catch (_: Exception) {}
+                try {
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    nm?.cancel(NOTIFICATION_ID)
+                } catch (_: Exception) {}
                 stopSelf()
                 val openIntent = Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -145,11 +166,10 @@ class OverlayDownloadService : Service() {
                     return START_NOT_STICKY
                 }
                 OverlayDownloadManager.setOverlayActive(true)
-                startForegroundWithNotification("Browsing mode • Open a YouTube video (<90m) to download")
+                startForegroundWithNotification("Browsing mode • Play a YouTube video (<90m) to download")
                 showFloatingBubble()
                 observeVideoDetection()
                 startClipboardYouTubeWatcher()
-                registerExternalVideoPlaybackWatcher()
             }
         }
         return START_STICKY
@@ -467,59 +487,21 @@ class OverlayDownloadService : Service() {
                 }
             }
         }
-    }
-
-    /**
-     * Zero-permission AudioPlaybackCallback that detects when an external app (like YouTube)
-     * starts playing a video stream while our app is in the background, automatically switching
-     * the floating icon from the App Icon to the Download Icon even if Accessibility isn't enabled.
-     */
-    private fun registerExternalVideoPlaybackWatcher() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || audioPlaybackCallback != null) return
-        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        val cb = object : AudioManager.AudioPlaybackCallback() {
-            override fun onPlaybackConfigChanged(configs: List<AudioPlaybackConfiguration>) {
-                if (!OverlayDownloadManager.isOverlayActive.value) return
-                val ourAppPlaying = BackgroundAudioService.isPlayingState.value
-                val externalMediaPlaying = !ourAppPlaying && configs.any { cfg ->
-                    val usage = cfg.audioAttributes?.usage ?: 0
-                    usage == AudioAttributes.USAGE_MEDIA || usage == AudioAttributes.USAGE_UNKNOWN
-                }
-                if (externalMediaPlaying && !wasExternalMediaPlaying) {
-                    wasExternalMediaPlaying = true
-                    externalVideoCounter++
-                    val cur = OverlayDownloadManager.detectedVideo.value
-                    if (cur == null || OverlayDownloadManager.isButtonDisabledForCurrentVideo.value) {
-                        OverlayDownloadManager.onDetectedYouTubeVideo(
-                            DetectedYouTubeVideo(
-                                key = "yt_active_video_$externalVideoCounter",
-                                title = "YouTube Video #$externalVideoCounter",
-                                author = "YouTube",
-                                durationSeconds = 240L,
-                                formattedDuration = "< 90m",
-                                videoUrl = null
-                            )
-                        )
+        serviceScope.launch {
+            DownloadStorageManager.activeDownloads.collect { activeMap ->
+                if (!OverlayDownloadManager.isOverlayActive.value) return@collect
+                val activeItem = activeMap.values.firstOrNull()
+                if (activeItem != null) {
+                    badgeTextView?.text = "⬇ ${activeItem.progress}%"
+                    updateNotification("Downloading (${activeItem.progress}%): ${activeItem.title.take(30)}")
+                } else {
+                    val bubbleFrame = floatingRootView?.getChildAt(0) as? FrameLayout
+                    if (bubbleFrame != null) {
+                        refreshBubbleVisualState(bubbleFrame)
                     }
-                } else if (!externalMediaPlaying && wasExternalMediaPlaying) {
-                    wasExternalMediaPlaying = false
                 }
             }
         }
-        audioPlaybackCallback = cb
-        try {
-            am.registerAudioPlaybackCallback(cb, null)
-        } catch (_: Exception) {}
-    }
-
-    private fun unregisterExternalVideoPlaybackWatcher() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            audioPlaybackCallback?.let {
-                try { am?.unregisterAudioPlaybackCallback(it) } catch (_: Exception) {}
-            }
-        }
-        audioPlaybackCallback = null
     }
 
     /**
@@ -695,17 +677,33 @@ class OverlayDownloadService : Service() {
     }
 
     private fun triggerBackgroundOverlayDownload(video: DetectedYouTubeVideo) {
-        OverlayDownloadManager.requestOverlayDownload(video)
-        val bubbleFrame = floatingRootView?.getChildAt(0) as? FrameLayout
-        if (bubbleFrame != null) {
-            refreshBubbleVisualState(bubbleFrame)
+        val method = AudioSettingsManager.overlayDownloadMethod.value
+        if (method == AudioSettingsManager.OverlayDownloadMethod.YT_DLP) {
+            OverlayDownloadManager.markCurrentVideoAsDownloaded(video.key)
+            DownloadStorageManager.startYtDlpOverlayDownload(applicationContext, video)
+            val bubbleFrame = floatingRootView?.getChildAt(0) as? FrameLayout
+            if (bubbleFrame != null) {
+                refreshBubbleVisualState(bubbleFrame)
+            }
+            updateNotification("⚡ YT-DLP Downloading: ${video.title.take(32)}")
+            Toast.makeText(
+                this,
+                "⚡ [YT-DLP] Downloading .m4a → .mp3: ${video.title}",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            OverlayDownloadManager.requestOverlayDownload(video)
+            val bubbleFrame = floatingRootView?.getChildAt(0) as? FrameLayout
+            if (bubbleFrame != null) {
+                refreshBubbleVisualState(bubbleFrame)
+            }
+            updateNotification("🌐 Website Downloading: ${video.title.take(32)}")
+            Toast.makeText(
+                this,
+                "🌐 [Website] Downloading via URL Downloader: ${video.title}",
+                Toast.LENGTH_SHORT
+            ).show()
         }
-        updateNotification("Downloading: ${video.title.take(36)}")
-        Toast.makeText(
-            this,
-            "⚡ Downloading in background: ${video.title}",
-            Toast.LENGTH_SHORT
-        ).show()
     }
 
     /**
@@ -836,7 +834,6 @@ class OverlayDownloadService : Service() {
     }
 
     private fun removeFloatingViews() {
-        unregisterExternalVideoPlaybackWatcher()
         removeDuplicateOverlayAlert()
         floatingRootView?.let { view ->
             try {
@@ -851,6 +848,13 @@ class OverlayDownloadService : Service() {
     override fun onDestroy() {
         OverlayDownloadManager.setOverlayActive(false)
         removeFloatingViews()
+        try {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {}
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(NOTIFICATION_ID)
+        } catch (_: Exception) {}
         serviceScope.cancel()
         super.onDestroy()
     }

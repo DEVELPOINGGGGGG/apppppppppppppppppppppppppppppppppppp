@@ -26,9 +26,14 @@ object AudioSettingsManager {
 
     private const val KEY_ANIMATION_LEVEL = "downloads_bg_animation_level"
     private const val KEY_MULTI_THREAD_BOOST = "multi_thread_speed_booster"
+    private const val KEY_OVERLAY_DOWNLOAD_METHOD = "overlay_download_method"
 
     enum class AnimationLevel {
         LOW, MED, HIGH
+    }
+
+    enum class OverlayDownloadMethod {
+        YT_DLP, WEBSITE
     }
 
     // StateFlows for UI and BackgroundAudioService
@@ -64,6 +69,9 @@ object AudioSettingsManager {
 
     private val _multiThreadBoostEnabled = MutableStateFlow(true)
     val multiThreadBoostEnabled: StateFlow<Boolean> = _multiThreadBoostEnabled.asStateFlow()
+
+    private val _overlayDownloadMethod = MutableStateFlow(OverlayDownloadMethod.YT_DLP)
+    val overlayDownloadMethod: StateFlow<OverlayDownloadMethod> = _overlayDownloadMethod.asStateFlow()
 
     private var isInitialized = false
 
@@ -102,6 +110,14 @@ object AudioSettingsManager {
             AnimationLevel.MED
         }
         _multiThreadBoostEnabled.value = prefs.getBoolean(KEY_MULTI_THREAD_BOOST, true)
+
+        val savedMethod = prefs.getString(KEY_OVERLAY_DOWNLOAD_METHOD, OverlayDownloadMethod.YT_DLP.name)
+            ?: OverlayDownloadMethod.YT_DLP.name
+        _overlayDownloadMethod.value = try {
+            OverlayDownloadMethod.valueOf(savedMethod)
+        } catch (_: Exception) {
+            OverlayDownloadMethod.YT_DLP
+        }
 
         isInitialized = true
     }
@@ -195,6 +211,11 @@ object AudioSettingsManager {
     fun setMultiThreadBoostEnabled(context: Context, enabled: Boolean) {
         _multiThreadBoostEnabled.value = enabled
         getPrefs(context).edit().putBoolean(KEY_MULTI_THREAD_BOOST, enabled).apply()
+    }
+
+    fun setOverlayDownloadMethod(context: Context, method: OverlayDownloadMethod) {
+        _overlayDownloadMethod.value = method
+        getPrefs(context).edit().putString(KEY_OVERLAY_DOWNLOAD_METHOD, method.name).apply()
     }
 
     fun launchSystemEqualizer(context: Context, audioSessionId: Int) {

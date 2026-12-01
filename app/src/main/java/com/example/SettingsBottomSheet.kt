@@ -112,6 +112,7 @@ fun SettingsBottomSheet(
     var isEqualizerExpanded by remember { mutableStateOf(false) }
     var isSpeedBoosterExpanded by remember { mutableStateOf(false) }
     var isOverlayDownloadExpanded by remember { mutableStateOf(false) }
+    var isOverlayMethodExpanded by remember { mutableStateOf(false) }
     var isAnimationControlExpanded by remember { mutableStateOf(false) }
     var isNotificationsExpanded by remember { mutableStateOf(false) }
     var isUpdatesExpanded by remember { mutableStateOf(false) }
@@ -159,6 +160,7 @@ fun SettingsBottomSheet(
 
     val animationLevel by AudioSettingsManager.animationLevel.collectAsState()
     val multiThreadBoostEnabled by AudioSettingsManager.multiThreadBoostEnabled.collectAsState()
+    val overlayDownloadMethod by AudioSettingsManager.overlayDownloadMethod.collectAsState()
 
     val isCheckingUpdates by AppUpdateManager.isCheckingUpdates.collectAsState()
     val audioSessionId by BackgroundAudioService.audioSessionIdState.collectAsState()
@@ -317,6 +319,103 @@ fun SettingsBottomSheet(
                             )
                         }
                     }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // SECTION: DOWNLOAD METHOD OF OVERLAY (YT-DLP vs WEBSITE)
+            ExpandableSectionCard(
+                title = "Download Method of Overlay",
+                subtitle = "Using: ${
+                    if (overlayDownloadMethod == AudioSettingsManager.OverlayDownloadMethod.YT_DLP)
+                        "YT-DLP (.m4a → .mp3 Direct)"
+                    else
+                        "Website (URL Downloader)"
+                }",
+                icon = Icons.Default.Tune,
+                isExpanded = isOverlayMethodExpanded,
+                onToggle = { isOverlayMethodExpanded = !isOverlayMethodExpanded }
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Download Overlay Videos Using",
+                        color = Color(0xFFE2E8F0),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val isYtDlp = overlayDownloadMethod == AudioSettingsManager.OverlayDownloadMethod.YT_DLP
+                        Surface(
+                            onClick = {
+                                AudioSettingsManager.setOverlayDownloadMethod(
+                                    context,
+                                    AudioSettingsManager.OverlayDownloadMethod.YT_DLP
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isYtDlp) Color(0xFF38BDF8) else Color(0xFF0F172A),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isYtDlp) Color(0xFF38BDF8) else Color(0xFF334155)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("overlay_method_yt_dlp")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "YT-DLP",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = if (isYtDlp) Color(0xFF090D16) else Color(0xFFCBD5E1)
+                                )
+                            }
+                        }
+
+                        val isWebsite = overlayDownloadMethod == AudioSettingsManager.OverlayDownloadMethod.WEBSITE
+                        Surface(
+                            onClick = {
+                                AudioSettingsManager.setOverlayDownloadMethod(
+                                    context,
+                                    AudioSettingsManager.OverlayDownloadMethod.WEBSITE
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isWebsite) Color(0xFF38BDF8) else Color(0xFF0F172A),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isWebsite) Color(0xFF38BDF8) else Color(0xFF334155)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("overlay_method_website")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "Website",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = if (isWebsite) Color(0xFF090D16) else Color(0xFFCBD5E1)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (overlayDownloadMethod == AudioSettingsManager.OverlayDownloadMethod.YT_DLP) {
+                            "YT-DLP Mode: Directly downloads audio stream without FFmpeg as .m4a and renames to .mp3 with YouTube video thumbnail and live download progress."
+                        } else {
+                            "Website Mode: Switches to the URL Downloader in the webpage, pastes the video link, and converts & downloads."
+                        },
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
                 }
             }
 
