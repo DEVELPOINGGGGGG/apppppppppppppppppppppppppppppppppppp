@@ -118,6 +118,8 @@ class OverlayDownloadService : Service() {
     private var audioPlaybackCallback: AudioManager.AudioPlaybackCallback? = null
     private var externalVideoCounter = 0
     private var wasExternalMediaPlaying = false
+    private var lastExternalStopTimeMs = 0L
+    private var firstAudioSeenInCurrentSessionTimeMs = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -170,6 +172,7 @@ class OverlayDownloadService : Service() {
                 showFloatingBubble()
                 observeVideoDetection()
                 startClipboardYouTubeWatcher()
+                registerExternalVideoPlaybackWatcher()
             }
         }
         return START_STICKY
@@ -523,9 +526,100 @@ class OverlayDownloadService : Service() {
                         }
                     }
                 } catch (_: Exception) {}
-                delay(1800)
+                delay(1500)
             }
         }
+    }
+
+    private var playbackVerifyJob: Job? = null
+
+    private fun registerExternalVideoPlaybackWatcher() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        unregisterExternalVideoPlaybackWatcher()
+
+        val callback = object : AudioManager.AudioPlaybackCallback() {
+            override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+                super.onPlaybackConfigChanged(configs)
+                if (!OverlayDownloadManager.isOverlayActive.value) return
+
+                val isOurOwnPlayerActive = BackgroundAudioService.isServiceRunning
+                val hasActiveMediaStream = configs?.any { cfg ->
+                    val usage = cfg.audioAttributes?.usage
+                    usage == AudioAttributes.USAGE_MEDIA || usage == AudioAttributes.USAGE_UNKNOWN
+                } == true
+
+                val isExternalPlaying = hasActiveMediaStream && !isOurOwnPlayerActive
+                if (isExternalPlaying) {
+                    val isNewSession = !wasExternalMediaPlaying
+                    wasExternalMediaPlaying = true
+                    YouTubeDetectorAccessibilityService.requestImmediateScan()
+
+                    if (isNewSession) {
+                        playbackVerifyJob?.cancel()
+                        playbackVerifyJob = serviceScope.launch {
+                            // Wait 1.6s to confirm real video playback (ignores brief Home Page startup blips)
+                            delay(1600)
+                            if (!wasExternalMediaPlaying || !OverlayDownloadManager.isOverlayActive.value) return@launch
+                            YouTubeDetectorAccessibilityService.requestImmediateScan()
+                            delay(150)
+
+                            // Check clipboard first
+                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            val clip = cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim() ?: ""
+                            val ytId = if (clip.isNotBlank()) extractYouTubeVideoId(clip) else null
+                            if (ytId != null) {
+                                withContext(Dispatchers.IO) {
+                                    verifyYouTubeLinkForOverlay("https://www.youtube.com/watch?v=$ytId", ytId)
+                                }
+                            } else if (OverlayDownloadManager.detectedVideo.value == null &&
+                                !OverlayDownloadManager.isAccessibilityServiceEnabled(this@OverlayDownloadService)
+                            ) {
+                                // Accessibility is not enabled, but an external video is actively playing with audio!
+                                // Switch the icon to Download Icon so the user can tap it to download
+                                externalVideoCounter++
+                                OverlayDownloadManager.onDetectedYouTubeVideo(
+                                    DetectedYouTubeVideo(
+                                        key = "active_playing_video_$externalVideoCounter",
+                                        title = "Playing YouTube Video #$externalVideoCounter",
+                                        author = "YouTube",
+                                        durationSeconds = 240L,
+                                        formattedDuration = "LIVE PLAY"
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } else if (wasExternalMediaPlaying) {
+                    wasExternalMediaPlaying = false
+                    playbackVerifyJob?.cancel()
+                    lastExternalStopTimeMs = System.currentTimeMillis()
+                    YouTubeDetectorAccessibilityService.requestImmediateScan()
+                    if (!OverlayDownloadManager.isAccessibilityServiceEnabled(this@OverlayDownloadService)) {
+                        val cur = OverlayDownloadManager.detectedVideo.value
+                        if (cur != null && cur.key.startsWith("active_playing_video_")) {
+                            OverlayDownloadManager.onDetectedYouTubeVideo(null)
+                        }
+                    }
+                }
+            }
+        }
+        audioPlaybackCallback = callback
+        try {
+            am.registerAudioPlaybackCallback(callback, null)
+        } catch (_: Exception) {}
+    }
+
+    private fun unregisterExternalVideoPlaybackWatcher() {
+        playbackVerifyJob?.cancel()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        audioPlaybackCallback?.let {
+            try {
+                am.unregisterAudioPlaybackCallback(it)
+            } catch (_: Exception) {}
+        }
+        audioPlaybackCallback = null
     }
 
     private suspend fun verifyYouTubeLinkForOverlay(url: String, videoId: String) {
@@ -537,10 +631,10 @@ class OverlayDownloadService : Service() {
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string() ?: return
                 val json = JSONObject(body)
-                val title = json.optString("title", "").trim()
+                val title = json.optString("title", "").trim().ifBlank { "YouTube Track ($videoId)" }
                 val author = json.optString("author", "YouTube").trim()
                 val durationSec = json.optLong("durationSeconds", 240L).let { if (it <= 0L) 240L else it }
-                if (title.isNotBlank() && durationSec < OverlayDownloadManager.MAX_DURATION_SECONDS) {
+                if (durationSec < OverlayDownloadManager.MAX_DURATION_SECONDS) {
                     OverlayDownloadManager.onDetectedYouTubeVideo(
                         DetectedYouTubeVideo(
                             key = videoId,
@@ -553,12 +647,23 @@ class OverlayDownloadService : Service() {
                     )
                 }
             }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            OverlayDownloadManager.onDetectedYouTubeVideo(
+                DetectedYouTubeVideo(
+                    key = videoId,
+                    title = "YouTube Video ($videoId)",
+                    author = "YouTube",
+                    durationSeconds = 240L,
+                    formattedDuration = "< 90m",
+                    videoUrl = url
+                )
+            )
+        }
     }
 
     private fun extractYouTubeVideoId(text: String): String? {
         val pattern = Pattern.compile(
-            "(?:youtube\\.com/(?:watch\\?v=|shorts/|live/)|youtu\\.be/)([A-Za-z0-9_-]{11})",
+            "(?:youtube\\.com/(?:watch\\?.*v=|shorts/|live/|embed/)|youtu\\.be/)([A-Za-z0-9_-]{11})",
             Pattern.CASE_INSENSITIVE
         )
         val matcher = pattern.matcher(text)
@@ -584,7 +689,11 @@ class OverlayDownloadService : Service() {
 
     private fun onOverlayBubbleClicked() {
         serviceScope.launch {
-            // Briefly grant window focus to read clipboard on Android 10+ in case user copied a YouTube link
+            // 1. Force an immediate Accessibility window scan right now
+            YouTubeDetectorAccessibilityService.requestImmediateScan()
+            delay(80)
+
+            // 2. Always check clipboard with temporary focus in case user copied a YouTube link via Share -> Copy link
             val clipUrl = readClipboardWithTemporaryFocus()
             if (!clipUrl.isNullOrBlank()) {
                 val ytId = extractYouTubeVideoId(clipUrl)
@@ -598,12 +707,8 @@ class OverlayDownloadService : Service() {
             val video = OverlayDownloadManager.detectedVideo.value
             val isDisabled = OverlayDownloadManager.isButtonDisabledForCurrentVideo.value
 
-            if (video == null) {
-                Toast.makeText(
-                    this@OverlayDownloadService,
-                    "Open a valid YouTube video (< 90 min) to download!",
-                    Toast.LENGTH_SHORT
-                ).show()
+            if (video == null || (video.key.startsWith("active_playing_video_") && video.videoUrl == null)) {
+                showQuickOverlayDownloadDialog()
                 return@launch
             }
 
@@ -824,6 +929,191 @@ class OverlayDownloadService : Service() {
         } catch (_: Exception) {}
     }
 
+    /**
+     * If AccessibilityService wasn't enabled yet and clipboard doesn't hold a link,
+     * shows a floating overlay prompt right on top of YouTube where the user can paste a link,
+     * type the song/video name, or tap "Auto-Detect" to enable the YouTube Detector with 1 tap.
+     */
+    private fun showQuickOverlayDownloadDialog() {
+        removeDuplicateOverlayAlert()
+        val wm = windowManager ?: return
+        val dp = { value: Int ->
+            TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                value.toFloat(),
+                resources.displayMetrics
+            ).toInt()
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(18))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.parseColor("#0F172A"))
+                setStroke(dp(2), Color.parseColor("#38BDF8"))
+            }
+        }
+
+        val titleView = TextView(this).apply {
+            text = "⚡ Quick Overlay Download"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        card.addView(titleView)
+
+        val subtitleView = TextView(this).apply {
+            setPadding(0, dp(6), 0, dp(12))
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            text = if (!OverlayDownloadManager.isAccessibilityServiceEnabled(this@OverlayDownloadService)) {
+                "Tip: Tap 'Share → Copy link' on the YouTube video (or enable Auto-Detector below), or enter the video link/title:"
+            } else {
+                "Paste the YouTube video link or enter the video title (< 90 min):"
+            }
+        }
+        card.addView(subtitleView)
+
+        val inputField = android.widget.EditText(this).apply {
+            hint = "Paste YouTube link or video title..."
+            setHintTextColor(Color.parseColor("#64748B"))
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setSingleLine(true)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#1E293B"))
+                setStroke(dp(1), Color.parseColor("#334155"))
+            }
+        }
+        card.addView(inputField)
+
+        if (!OverlayDownloadManager.isAccessibilityServiceEnabled(this@OverlayDownloadService)) {
+            val enableAutoBtn = TextView(this).apply {
+                text = "⚙️ Enable Auto-Detect in Accessibility"
+                setTextColor(Color.parseColor("#38BDF8"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(0, dp(10), 0, dp(4))
+                setOnClickListener {
+                    removeDuplicateOverlayAlert()
+                    try {
+                        val accIntent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(accIntent)
+                    } catch (_: Exception) {}
+                }
+            }
+            card.addView(enableAutoBtn)
+        }
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(12), 0, 0)
+        }
+
+        val cancelBtn = TextView(this).apply {
+            text = "Close"
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setOnClickListener {
+                removeDuplicateOverlayAlert()
+            }
+        }
+
+        val downloadNowBtn = TextView(this).apply {
+            text = "Download Now"
+            setTextColor(Color.parseColor("#090D16"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#10B981"))
+            }
+            setOnClickListener {
+                val queryOrUrl = inputField.text?.toString()?.trim() ?: ""
+                removeDuplicateOverlayAlert()
+                serviceScope.launch {
+                    val clipFallback = if (queryOrUrl.isBlank()) readClipboardWithTemporaryFocus()?.trim().orEmpty() else queryOrUrl
+                    if (clipFallback.isBlank()) {
+                        Toast.makeText(
+                            this@OverlayDownloadService,
+                            "Tap Share → Copy Link on the YouTube video or enter a title!",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return@launch
+                    }
+                    val ytId = extractYouTubeVideoId(clipFallback)
+                    val targetVideo = if (ytId != null) {
+                        val url = "https://www.youtube.com/watch?v=$ytId"
+                        withContext(Dispatchers.IO) {
+                            verifyYouTubeLinkForOverlay(url, ytId)
+                        }
+                        OverlayDownloadManager.detectedVideo.value ?: DetectedYouTubeVideo(
+                            key = ytId,
+                            title = "YouTube Video ($ytId)",
+                            author = "YouTube",
+                            durationSeconds = 240L,
+                            formattedDuration = "< 90m",
+                            videoUrl = url
+                        )
+                    } else {
+                        val key = clipFallback.lowercase().replace(Regex("[^a-z0-9]"), "").take(45).ifBlank { "manual_${System.currentTimeMillis()}" }
+                        val v = DetectedYouTubeVideo(
+                            key = key,
+                            title = clipFallback,
+                            author = "YouTube",
+                            durationSeconds = 240L,
+                            formattedDuration = "< 90m",
+                            videoUrl = null
+                        )
+                        OverlayDownloadManager.onDetectedYouTubeVideo(v)
+                        v
+                    }
+                    triggerBackgroundOverlayDownload(targetVideo)
+                }
+            }
+        }
+
+        btnRow.addView(cancelBtn)
+        btnRow.addView(downloadNowBtn)
+        card.addView(btnRow)
+
+        val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        // Allow focus so keyboard/paste works inside the floating dialog
+        val params = WindowManager.LayoutParams(
+            (resources.displayMetrics.widthPixels * 0.88).toInt(),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            layoutType,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+        }
+
+        try {
+            wm.addView(card, params)
+            duplicateOverlayView = card
+        } catch (_: Exception) {}
+    }
+
     private fun removeDuplicateOverlayAlert() {
         duplicateOverlayView?.let { view ->
             try {
@@ -847,6 +1137,7 @@ class OverlayDownloadService : Service() {
 
     override fun onDestroy() {
         OverlayDownloadManager.setOverlayActive(false)
+        unregisterExternalVideoPlaybackWatcher()
         removeFloatingViews()
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
