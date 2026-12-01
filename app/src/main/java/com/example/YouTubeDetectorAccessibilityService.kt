@@ -40,19 +40,14 @@ class YouTubeDetectorAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    private fun isSupportedYouTubeOrBrowserPackage(pkg: String): Boolean {
+    private fun isStrictYouTubePackage(pkg: String): Boolean {
         val low = pkg.lowercase()
+        // Privacy rule: ONLY inspect when YouTube (or YouTube Music / Vanced / ReVanced) is the active app!
         return low.contains("youtube") ||
             low.contains("vanced") ||
             low.contains("revanced") ||
             low.contains("newpipe") ||
-            low.contains("libretube") ||
-            low.contains("chrome") ||
-            low.contains("browser") ||
-            low.contains("firefox") ||
-            low.contains("opera") ||
-            low.contains("brave") ||
-            low.contains("edge")
+            low.contains("libretube")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -70,26 +65,44 @@ class YouTubeDetectorAccessibilityService : AccessibilityService() {
             val activeRoot = rootInActiveWindow
             if (activeRoot != null) {
                 val rootPkg = activeRoot.packageName?.toString() ?: eventPkg
-                if (rootPkg != packageName && isSupportedYouTubeOrBrowserPackage(rootPkg)) {
-                    inspectYouTubeWindow(activeRoot, rootPkg)
-                    try { activeRoot.recycle() } catch (_: Exception) {}
-                    return
+                if (rootPkg != packageName) {
+                    if (isStrictYouTubePackage(rootPkg)) {
+                        inspectYouTubeWindow(activeRoot, rootPkg)
+                        try { activeRoot.recycle() } catch (_: Exception) {}
+                        return
+                    } else if (rootPkg.isNotBlank() && !rootPkg.contains("systemui", ignoreCase = true)) {
+                        // Privacy: User switched to a non-YouTube app -> clear detection and do NOT inspect
+                        lastKnownWatchTitle = null
+                        lastKnownWatchAuthor = null
+                        lastKnownWatchDurationSec = null
+                        OverlayDownloadManager.onDetectedYouTubeVideo(null)
+                        try { activeRoot.recycle() } catch (_: Exception) {}
+                        return
+                    }
                 }
                 try { activeRoot.recycle() } catch (_: Exception) {}
             }
 
-            // Fallback: check interactive windows in case our floating overlay window is on top
+            // Fallback: check interactive windows in case our floating overlay window is on top of YouTube
             val winList = try { windows } catch (_: Exception) { null }
             if (winList != null) {
+                var foundYouTubeWindow = false
                 for (win in winList) {
                     val wRoot = try { win.root } catch (_: Exception) { null } ?: continue
                     val wPkg = wRoot.packageName?.toString() ?: ""
-                    if (wPkg != packageName && isSupportedYouTubeOrBrowserPackage(wPkg)) {
+                    if (wPkg != packageName && isStrictYouTubePackage(wPkg)) {
+                        foundYouTubeWindow = true
                         inspectYouTubeWindow(wRoot, wPkg)
                         try { wRoot.recycle() } catch (_: Exception) {}
-                        return
+                        break
                     }
                     try { wRoot.recycle() } catch (_: Exception) {}
+                }
+                if (!foundYouTubeWindow && eventPkg.isNotBlank() && !isStrictYouTubePackage(eventPkg) && !eventPkg.contains("systemui", ignoreCase = true)) {
+                    lastKnownWatchTitle = null
+                    lastKnownWatchAuthor = null
+                    lastKnownWatchDurationSec = null
+                    OverlayDownloadManager.onDetectedYouTubeVideo(null)
                 }
             }
         } catch (_: Exception) {}
@@ -123,11 +136,11 @@ class YouTubeDetectorAccessibilityService : AccessibilityService() {
         var homeChipMatchCount = 0
 
         fun traverse(node: AccessibilityNodeInfo?, depth: Int, insideWatchPanel: Boolean, insidePlayer: Boolean) {
-            if (node == null || depth > 36) return
+            if (node == null || depth > 38) return
 
             val viewId = node.viewIdResourceName ?: ""
-            val text = node.text?.toString()?.trim() ?: ""
-            val desc = node.contentDescription?.toString()?.trim() ?: ""
+            val text = OverlayDownloadManager.decodeCleanText(node.text?.toString())
+            val desc = OverlayDownloadManager.decodeCleanText(node.contentDescription?.toString())
             val cls = node.className?.toString() ?: ""
             val lowText = text.lowercase()
             val lowDesc = desc.lowercase()
@@ -138,7 +151,7 @@ class YouTubeDetectorAccessibilityService : AccessibilityService() {
                 viewId.contains("video_metadata", ignoreCase = true) ||
                 viewId.contains("watch_while", ignoreCase = true) ||
                 viewId.contains("engagement_panel", ignoreCase = true) ||
-                viewId.contains(" slim_metadata", ignoreCase = true) ||
+                viewId.contains("slim_metadata", ignoreCase = true) ||
                 viewId.contains("slim_owner", ignoreCase = true)
 
             val isNodePlayer = insidePlayer ||
@@ -153,7 +166,8 @@ class YouTubeDetectorAccessibilityService : AccessibilityService() {
                 viewId.contains("video_metadata", ignoreCase = true) ||
                 viewId.contains("reel_player_page_container", ignoreCase = true) ||
                 viewId.contains("slim_metadata", ignoreCase = true) ||
-                viewId.contains("comments_entry_point", ignoreCase = true)
+                viewId.contains("comments_entry_point", ignoreCase = true) ||
+                viewId.contains("watch_player", ignoreCase = true)
             ) {
                 hasWatchPanelView = true
             }
@@ -200,22 +214,6 @@ class YouTubeDetectorAccessibilityService : AccessibilityService() {
                 (lowText == "subscriptions" && cls.contains("TextView"))
             ) {
                 isBottomNavBarVisible = true
-            }
-
-            // Detect URL bar in Chrome / Browsers if user is watching a video on youtube.com
-            if (viewId.contains("url_bar", ignoreCase = true) || viewId.contains("mozac_browser_toolbar_url_view", ignoreCase = true)) {
-                if (text.contains("youtube.com/watch", ignoreCase = true) ||
-                    text.contains("youtube.com/shorts/", ignoreCase = true) ||
-                    text.contains("youtu.be/", ignoreCase = true)
-                ) {
-                    detectedUrl = if (text.startsWith("http")) text else "https://$text"
-                    hasWatchPanelView = true
-                    hasPlayerControlNodes = true
-                } else if (pkg.contains("chrome", ignoreCase = true) && text.isNotBlank()) {
-                    // On m.youtube.com home page in Chrome
-                    OverlayDownloadManager.onDetectedYouTubeVideo(null)
-                    return
-                }
             }
 
             // Detect Watch Page action buttons ("Subscribe", "Remix", "Clip", "Save", "Comments")
@@ -336,22 +334,23 @@ class YouTubeDetectorAccessibilityService : AccessibilityService() {
         }
 
         // Determine if an actual video Watch Page / Shorts Player is open and playing:
-        // On the full-screen or portrait Watch Page, the bottom navigation bar (Home, Shorts, Subscriptions, You)
-        // is hidden by the Watch panel, OR player controls / Subscribe / Comments / Timebar are visible.
+        // Note: on the full Watch Page in YouTube, the bottom navigation bar (Home, Shorts, Subscriptions, You) is covered by the Watch Panel.
         val hasStrongWatchSignals = hasSlashTimebar ||
             hasWatchPanelView ||
             hasFullscreenOrMinimizeControl ||
             hasCommentsSection ||
             hasSubscribeAction ||
-            (hasPlayerControlNodes && watchActionButtonsCount >= 1) ||
-            (watchActionButtonsCount >= 2) ||
-            (detectedUrl != null)
+            hasPlayerControlNodes ||
+            (watchActionButtonsCount >= 1) ||
+            (!isBottomNavBarVisible && !isHomeFeedFilterChipsVisible && (candidateWatchTitles.isNotEmpty() || allVisibleCandidateTitles.isNotEmpty()))
 
-        val isLikelyOnHomeFeed = isHomeFeedFilterChipsVisible &&
+        val isLikelyOnHomeFeed = (isHomeFeedFilterChipsVisible || isBottomNavBarVisible) &&
             !hasWatchPanelView &&
             !hasSlashTimebar &&
             !hasFullscreenOrMinimizeControl &&
-            !hasCommentsSection
+            !hasCommentsSection &&
+            !hasSubscribeAction &&
+            !hasPlayerControlNodes
 
         if (!hasStrongWatchSignals || isLikelyOnHomeFeed) {
             // User is on the YouTube Home Page, Search results, or Subscriptions feed -> show App Icon!
@@ -362,20 +361,22 @@ class YouTubeDetectorAccessibilityService : AccessibilityService() {
             return
         }
 
-        val finalTitle = (
+        val finalTitle = OverlayDownloadManager.decodeCleanText(
             detectedTitle
                 ?: candidateWatchTitles.firstOrNull { !isUiLabel(it) }
                 ?: allVisibleCandidateTitles.firstOrNull { !isUiLabel(it) }
                 ?: lastKnownWatchTitle
-        )?.trim()
+        )
 
-        val finalAuthor = (detectedAuthor ?: lastKnownWatchAuthor ?: "YouTube").trim()
+        val finalAuthor = OverlayDownloadManager.decodeCleanText(
+            detectedAuthor ?: lastKnownWatchAuthor ?: "YouTube"
+        ).ifBlank { "YouTube" }
 
         val timebarDuration = playerTimebarDurations.maxOrNull()
         if (timebarDuration != null) {
             lastKnownWatchDurationSec = timebarDuration
         }
-        if (!finalTitle.isNullOrBlank()) {
+        if (finalTitle.isNotBlank()) {
             if (finalTitle != lastKnownWatchTitle && timebarDuration == null) {
                 lastKnownWatchDurationSec = 240L
             }
@@ -385,7 +386,7 @@ class YouTubeDetectorAccessibilityService : AccessibilityService() {
 
         val finalDuration = timebarDuration ?: lastKnownWatchDurationSec ?: 240L
 
-        if (!finalTitle.isNullOrBlank() && finalDuration in 1L until OverlayDownloadManager.MAX_DURATION_SECONDS) {
+        if (finalTitle.isNotBlank() && finalDuration in 1L until OverlayDownloadManager.MAX_DURATION_SECONDS) {
             val normalizedKey = (detectedUrl ?: finalTitle).lowercase().replace(Regex("[^a-z0-9]"), "").take(45)
             if (normalizedKey.isNotBlank()) {
                 OverlayDownloadManager.onDetectedYouTubeVideo(

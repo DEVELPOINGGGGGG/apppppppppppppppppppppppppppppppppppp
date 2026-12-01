@@ -48,6 +48,26 @@ object OverlayDownloadManager {
         }
     }
 
+    fun decodeCleanText(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        var text = raw.trim()
+        try {
+            text = androidx.core.text.HtmlCompat.fromHtml(
+                text,
+                androidx.core.text.HtmlCompat.FROM_HTML_MODE_LEGACY
+            ).toString()
+        } catch (_: Exception) {
+            text = text
+                .replace("&amp;", "&", ignoreCase = true)
+                .replace("&quot;", "\"", ignoreCase = true)
+                .replace("&#39;", "'", ignoreCase = true)
+                .replace("&apos;", "'", ignoreCase = true)
+                .replace("&lt;", "<", ignoreCase = true)
+                .replace("&gt;", ">", ignoreCase = true)
+        }
+        return text.trim()
+    }
+
     fun onDetectedYouTubeVideo(video: DetectedYouTubeVideo?) {
         if (video == null || video.durationSeconds <= 0L || video.durationSeconds >= MAX_DURATION_SECONDS) {
             _detectedVideo.value = null
@@ -55,11 +75,16 @@ object OverlayDownloadManager {
             return
         }
 
+        val cleanedVideo = video.copy(
+            title = decodeCleanText(video.title),
+            author = decodeCleanText(video.author).ifBlank { "YouTube" }
+        )
+
         val prevKey = _detectedVideo.value?.key
-        _detectedVideo.value = video
-        val alreadyClicked = (_lastDownloadedVideoKey.value != null && _lastDownloadedVideoKey.value == video.key)
+        _detectedVideo.value = cleanedVideo
+        val alreadyClicked = (_lastDownloadedVideoKey.value != null && _lastDownloadedVideoKey.value == cleanedVideo.key)
         _isButtonDisabledForCurrentVideo.value = alreadyClicked
-        if (prevKey != video.key && !alreadyClicked) {
+        if (prevKey != cleanedVideo.key && !alreadyClicked) {
             _isButtonDisabledForCurrentVideo.value = false
         }
     }

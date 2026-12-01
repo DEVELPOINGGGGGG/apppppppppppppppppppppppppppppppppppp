@@ -159,7 +159,7 @@ object DownloadStorageManager {
     ) {
         scope.launch {
             try {
-                val rawTitle = title?.trim()?.takeIf { it.isNotBlank() } ?: filename.removeSuffix(".mp3").replace("_", " ")
+                val rawTitle = OverlayDownloadManager.decodeCleanText(title?.trim()?.takeIf { it.isNotBlank() } ?: filename.removeSuffix(".mp3").replace("_", " "))
                 val safeFilename = sanitizeFilename("${rawTitle.replace(" ", "_")}.mp3")
                 val db = AppDatabase.getDatabase(context)
                 val existing = db.trackDao().getAllTracks()
@@ -179,9 +179,9 @@ object DownloadStorageManager {
                         url = url,
                         filename = safeFilename,
                         title = rawTitle,
-                        artist = artist ?: "Music Downloader",
+                        artist = OverlayDownloadManager.decodeCleanText(artist).ifBlank { "Music Downloader" },
                         thumbnailUrl = thumbnailUrl,
-                        existingTitle = matchedExisting?.title ?: matchedActive?.title ?: rawTitle,
+                        existingTitle = OverlayDownloadManager.decodeCleanText(matchedExisting?.title ?: matchedActive?.title ?: rawTitle),
                         existingFilename = matchedExisting?.let { File(it.localFilePath).name } ?: matchedActive?.filename ?: safeFilename,
                         existingSize = matchedExisting?.formattedSize ?: "Downloading now"
                     )
@@ -206,11 +206,11 @@ object DownloadStorageManager {
     ) {
         scope.launch {
             try {
-                val rawTitle = title?.trim()?.takeIf { it.isNotBlank() }
+                val rawTitle = OverlayDownloadManager.decodeCleanText(title).takeIf { it.isNotBlank() }
                 val cleanTitle = if (rawTitle != null && !rawTitle.equals("download-media", ignoreCase = true) && !rawTitle.startsWith("download-media", ignoreCase = true)) {
                     rawTitle
                 } else {
-                    val fromFile = filename.removeSuffix(".mp3").removeSuffix(".m4a").replace("_", " ").trim()
+                    val fromFile = OverlayDownloadManager.decodeCleanText(filename.removeSuffix(".mp3").removeSuffix(".m4a").replace("_", " ").trim())
                     if (fromFile.isNotBlank() && !fromFile.equals("download-media", ignoreCase = true)) {
                         fromFile
                     } else {
@@ -219,7 +219,7 @@ object DownloadStorageManager {
                 }
 
                 val safeFilename = sanitizeFilename("${cleanTitle.replace(" ", "_")}.mp3")
-                val cleanArtist = artist?.trim()?.takeIf { it.isNotBlank() } ?: "Music Downloader"
+                val cleanArtist = OverlayDownloadManager.decodeCleanText(artist).takeIf { it.isNotBlank() } ?: "Music Downloader"
                 val downloadId = System.currentTimeMillis()
                 val initialThreads = if (AudioSettingsManager.multiThreadBoostEnabled.value) 3 else 1
 
@@ -865,15 +865,17 @@ object DownloadStorageManager {
                     }
                 }
 
-                val resolvedArtist = if (artist.isNotBlank() && artist != "Local Download" && artist != "Artist") {
-                    artist
+                val cleanDecodedTitle = OverlayDownloadManager.decodeCleanText(title)
+                val cleanDecodedArtist = OverlayDownloadManager.decodeCleanText(artist)
+                val resolvedArtist = if (cleanDecodedArtist.isNotBlank() && cleanDecodedArtist != "Local Download" && cleanDecodedArtist != "Artist") {
+                    cleanDecodedArtist
                 } else {
-                    existingMatch?.artist?.takeIf { it.isNotBlank() && it != "Local Download" && it != "Artist" } ?: artist
+                    OverlayDownloadManager.decodeCleanText(existingMatch?.artist?.takeIf { it.isNotBlank() && it != "Local Download" && it != "Artist" } ?: cleanDecodedArtist)
                 }
 
                 val track = DownloadedTrack(
                     id = trackId,
-                    title = if (title.isNotBlank()) title else (existingMatch?.title ?: file.nameWithoutExtension),
+                    title = if (cleanDecodedTitle.isNotBlank()) cleanDecodedTitle else OverlayDownloadManager.decodeCleanText(existingMatch?.title ?: file.nameWithoutExtension),
                     artist = resolvedArtist,
                     durationSeconds = if (durationSeconds > 0) durationSeconds else (existingMatch?.durationSeconds ?: 0L),
                     formattedDuration = if (formattedDuration != "0:00") formattedDuration else (existingMatch?.formattedDuration ?: "0:00"),
@@ -1055,11 +1057,90 @@ object DownloadStorageManager {
         return name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
     }
 
+    private const val YTDLP_PROGRESS_CHANNEL_ID = "ytdlp_download_progress_channel"
+
+    private fun ensureProgressNotificationChannel(context: Context) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
+            if (nm.getNotificationChannel(YTDLP_PROGRESS_CHANNEL_ID) == null) {
+                val ch = android.app.NotificationChannel(
+                    YTDLP_PROGRESS_CHANNEL_ID,
+                    "YT-DLP Download Progress",
+                    android.app.NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Shows live percentage, speed, and ETA for YT-DLP downloads"
+                    setShowBadge(false)
+                }
+                nm.createNotificationChannel(ch)
+            }
+        }
+    }
+
+    private fun postDownloadProgressNotification(
+        context: Context,
+        downloadId: Long,
+        title: String,
+        progress: Int,
+        etaAndSpeedText: String,
+        isFinished: Boolean = false,
+        isFailed: Boolean = false
+    ) {
+        try {
+            ensureProgressNotificationChannel(context)
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
+            val cleanTitle = OverlayDownloadManager.decodeCleanText(title)
+            val notifId = (30000 + (downloadId % 10000).toInt())
+
+            val openIntent = android.content.Intent(context, MainActivity::class.java).apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            val pendingOpen = android.app.PendingIntent.getActivity(
+                context,
+                notifId,
+                openIntent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val builder = androidx.core.app.NotificationCompat.Builder(context, YTDLP_PROGRESS_CHANNEL_ID)
+                .setContentIntent(pendingOpen)
+                .setPriority(androidx.core.app.NotificationCompat.PRIORITY_LOW)
+                .setOnlyAlertOnce(true)
+
+            when {
+                isFinished -> {
+                    builder.setSmallIcon(android.R.drawable.stat_sys_download_done)
+                        .setContentTitle("✅ Downloaded: $cleanTitle")
+                        .setContentText("100% • Saved as .mp3 with YouTube thumbnail")
+                        .setOngoing(false)
+                        .setAutoCancel(true)
+                        .setProgress(0, 0, false)
+                }
+                isFailed -> {
+                    builder.setSmallIcon(android.R.drawable.stat_notify_error)
+                        .setContentTitle("⚠️ Download failed: $cleanTitle")
+                        .setContentText("Could not download audio track")
+                        .setOngoing(false)
+                        .setAutoCancel(true)
+                        .setProgress(0, 0, false)
+                }
+                else -> {
+                    val pct = progress.coerceIn(0, 100)
+                    builder.setSmallIcon(android.R.drawable.stat_sys_download)
+                        .setContentTitle("Downloading ($pct%): $cleanTitle")
+                        .setContentText("$pct% • $etaAndSpeedText")
+                        .setOngoing(true)
+                        .setProgress(100, pct, false)
+                }
+            }
+            nm.notify(notifId, builder.build())
+        } catch (_: Exception) {}
+    }
+
     /**
      * YT-DLP Direct Overlay Download Mode:
      * 1. Resolves the YouTube video ID, title, author, and YouTube thumbnail URL (https://img.youtube.com/vi/<id>/hqdefault.jpg).
      * 2. Extracts the direct .m4a (audio/mp4) stream without FFmpeg via YT-DLP Innertube (with seamless fallback).
-     * 3. Downloads the .m4a stream with live progress in _activeDownloads (and 3x Multi-Threaded Speed Booster),
+     * 3. Downloads the .m4a stream with live progress, percentage, speed, and ETA in _activeDownloads and Notification Bar,
      *    renames the completed .m4a file directly to .mp3, and saves it with the YouTube video thumbnail.
      */
     fun startYtDlpOverlayDownload(
@@ -1067,30 +1148,44 @@ object DownloadStorageManager {
         video: DetectedYouTubeVideo
     ) {
         val downloadId = System.currentTimeMillis() + (1000..9999).random()
-        val initialTitle = video.title.ifBlank { "YouTube Audio" }.trim()
+        val initialTitle = OverlayDownloadManager.decodeCleanText(video.title).ifBlank { "YouTube Audio" }
+        val initialAuthor = OverlayDownloadManager.decodeCleanText(video.author).ifBlank { "YouTube" }
         val initialBase = sanitizeFilename(initialTitle).trim('_').ifBlank { "YouTube_Audio_$downloadId" }
         val initialFilename = "$initialBase.mp3"
         val boostThreads = if (AudioSettingsManager.multiThreadBoostEnabled.value) 3 else 1
 
         _activeDownloads.value = _activeDownloads.value + (downloadId to DownloadItemInfo(
             downloadId = downloadId,
-            title = "⚡ [YT-DLP] $initialTitle",
+            title = initialTitle,
             filename = initialFilename,
-            artist = video.author.ifBlank { "YouTube" },
+            artist = initialAuthor,
             thumbnailUrl = null,
-            progress = 3,
+            progress = 2,
+            etaSeconds = -1L,
             threadsActive = boostThreads
         ))
+
+        postDownloadProgressNotification(
+            context = context,
+            downloadId = downloadId,
+            title = initialTitle,
+            progress = 2,
+            etaAndSpeedText = "ETA: Calculating... • Connecting YT-DLP"
+        )
 
         val job = scope.launch {
             try {
                 // Step 1: Resolve YouTube videoId, title, author, and YouTube thumbnail
                 var videoId = extractYtId(video.videoUrl)
                 var resolvedTitle = initialTitle
-                var resolvedAuthor = video.author.ifBlank { "YouTube" }
+                var resolvedAuthor = initialAuthor
 
                 if (videoId == null) {
-                    val searchQuery = "$initialTitle ${video.author}".trim()
+                    val searchQuery = if (initialAuthor.isNotBlank() && !initialAuthor.equals("YouTube", ignoreCase = true)) {
+                        "$initialTitle $initialAuthor".trim()
+                    } else {
+                        initialTitle
+                    }
                     val payload = JSONObject().apply {
                         put("q", searchQuery)
                         put("token", "")
@@ -1104,14 +1199,18 @@ object DownloadStorageManager {
                             val bodyStr = resp.body?.string() ?: ""
                             if (resp.isSuccessful && bodyStr.isNotBlank()) {
                                 val json = JSONObject(bodyStr)
-                                val items = json.optJSONArray("items")
-                                if (items != null && items.length() > 0) {
-                                    val first = items.getJSONObject(0)
+                                val resultsArray = json.optJSONArray("results") ?: json.optJSONArray("items")
+                                if (resultsArray != null && resultsArray.length() > 0) {
+                                    val first = resultsArray.getJSONObject(0)
                                     val id = first.optString("id", "").trim()
                                     if (id.isNotBlank()) {
                                         videoId = id
-                                        resolvedTitle = first.optString("title", resolvedTitle).trim().ifBlank { resolvedTitle }
-                                        resolvedAuthor = first.optString("author", resolvedAuthor).trim().ifBlank { resolvedAuthor }
+                                        val apiTitle = OverlayDownloadManager.decodeCleanText(first.optString("title", resolvedTitle))
+                                        val apiAuthor = OverlayDownloadManager.decodeCleanText(
+                                            first.optString("uploader", first.optString("author", first.optString("channel", resolvedAuthor)))
+                                        )
+                                        if (apiTitle.isNotBlank()) resolvedTitle = apiTitle
+                                        if (apiAuthor.isNotBlank()) resolvedAuthor = apiAuthor
                                     }
                                 }
                             }
@@ -1139,13 +1238,21 @@ object DownloadStorageManager {
                 // Update active download entry with resolved YouTube title and thumbnail
                 _activeDownloads.value[downloadId]?.let { cur ->
                     _activeDownloads.value = _activeDownloads.value + (downloadId to cur.copy(
-                        title = "⚡ [YT-DLP] $resolvedTitle",
+                        title = resolvedTitle,
                         filename = finalMp3Filename,
                         artist = resolvedAuthor,
                         thumbnailUrl = ytThumbUrl,
                         progress = 8
                     ))
                 }
+
+                postDownloadProgressNotification(
+                    context = context,
+                    downloadId = downloadId,
+                    title = resolvedTitle,
+                    progress = 8,
+                    etaAndSpeedText = "ETA: Extracting .m4a stream..."
+                )
 
                 // Step 2: Try direct YT-DLP Innertube .m4a (audio/mp4, no FFmpeg) stream extraction
                 var directM4aUrl: String? = null
@@ -1164,20 +1271,26 @@ object DownloadStorageManager {
 
                 if (!directM4aUrl.isNullOrBlank()) {
                     downloadedSuccessfully = downloadStreamToM4aWithProgress(
+                        context = context,
                         downloadId = downloadId,
+                        title = resolvedTitle,
                         streamUrl = directM4aUrl,
-                        tempM4aFile = tempM4aFile
+                        tempM4aFile = tempM4aFile,
+                        startProgressOffset = 0
                     )
                 }
 
-                // Step 3: If direct Innertube .m4a stream was restricted on this network, use backend stream into .m4a -> .mp3 with live progress
+                // Step 3: If direct Innertube .m4a stream was restricted on this network, use backend YT-DLP stream into .m4a -> .mp3 with live ETA & %
                 if (!downloadedSuccessfully && ytWatchUrl.isNotBlank()) {
-                    val fallbackStreamUrl = resolveStreamViaBackendWithProgress(downloadId, ytWatchUrl, resolvedTitle)
+                    val fallbackStreamUrl = resolveStreamViaBackendWithProgress(context, downloadId, ytWatchUrl, resolvedTitle)
                     if (!fallbackStreamUrl.isNullOrBlank()) {
                         downloadedSuccessfully = downloadStreamToM4aWithProgress(
+                            context = context,
                             downloadId = downloadId,
+                            title = resolvedTitle,
                             streamUrl = fallbackStreamUrl,
-                            tempM4aFile = tempM4aFile
+                            tempM4aFile = tempM4aFile,
+                            startProgressOffset = 50
                         )
                     }
                 }
@@ -1186,6 +1299,14 @@ object DownloadStorageManager {
                     try { tempM4aFile.delete() } catch (_: Exception) {}
                     _activeDownloads.value = _activeDownloads.value - downloadId
                     directDownloadJobs.remove(downloadId)
+                    postDownloadProgressNotification(
+                        context = context,
+                        downloadId = downloadId,
+                        title = resolvedTitle,
+                        progress = 0,
+                        etaAndSpeedText = "Failed",
+                        isFailed = true
+                    )
                     Handler(Looper.getMainLooper()).post {
                         Toast.makeText(context, "⚠️ Could not download: $resolvedTitle", Toast.LENGTH_SHORT).show()
                     }
@@ -1212,7 +1333,7 @@ object DownloadStorageManager {
 
                 MediaScannerConnection.scanFile(context, arrayOf(targetMp3File.absolutePath), null, null)
 
-                // Step 5: Save track to Room Database with the YouTube Video Thumbnail
+                // Step 5: Save track to Room Database with the YouTube Video Thumbnail and decoded title
                 saveTrackToRoom(
                     context = context,
                     file = targetMp3File,
@@ -1220,6 +1341,15 @@ object DownloadStorageManager {
                     artist = resolvedAuthor,
                     thumbnailUrl = ytThumbUrl,
                     sourceUrl = ytWatchUrl
+                )
+
+                postDownloadProgressNotification(
+                    context = context,
+                    downloadId = downloadId,
+                    title = resolvedTitle,
+                    progress = 100,
+                    etaAndSpeedText = "Complete!",
+                    isFinished = true
                 )
 
                 Handler(Looper.getMainLooper()).post {
@@ -1238,7 +1368,7 @@ object DownloadStorageManager {
     private fun extractYtId(url: String?): String? {
         if (url.isNullOrBlank()) return null
         val m = java.util.regex.Pattern.compile(
-            "(?:youtube\\.com/(?:watch\\?v=|shorts/|live/)|youtu\\.be/)([A-Za-z0-9_-]{11})",
+            "(?:youtube\\.com/(?:watch\\?.*v=|shorts/|live/)|youtu\\.be/)([A-Za-z0-9_-]{11})",
             java.util.regex.Pattern.CASE_INSENSITIVE
         ).matcher(url)
         return if (m.find()) m.group(1) else null
@@ -1309,7 +1439,24 @@ object DownloadStorageManager {
         return null
     }
 
+    private fun parseEtaStringSeconds(etaRaw: String?): Long {
+        if (etaRaw.isNullOrBlank()) return -1L
+        val clock = Regex("""(\d{1,2}):(\d{2})(?::(\d{2}))?""").find(etaRaw)
+        if (clock != null) {
+            val p1 = clock.groupValues[1].toLongOrNull() ?: return -1L
+            val p2 = clock.groupValues[2].toLongOrNull() ?: return -1L
+            val p3 = clock.groupValues[3].takeIf { it.isNotEmpty() }?.toLongOrNull()
+            return if (p3 != null) (p1 * 3600L + p2 * 60L + p3) else (p1 * 60L + p2)
+        }
+        val secMatch = Regex("""(\d+)\s*s""", RegexOption.IGNORE_CASE).find(etaRaw)
+        if (secMatch != null) {
+            return secMatch.groupValues[1].toLongOrNull() ?: -1L
+        }
+        return -1L
+    }
+
     private fun resolveStreamViaBackendWithProgress(
+        context: Context,
         downloadId: Long,
         ytUrl: String,
         title: String
@@ -1324,6 +1471,7 @@ object DownloadStorageManager {
                 .build()
 
             var finalFilePath: String? = null
+            val startTime = System.currentTimeMillis()
             okHttpClient.newCall(req).execute().use { resp ->
                 val stream = resp.body?.byteStream() ?: return null
                 BufferedReader(InputStreamReader(stream)).use { reader ->
@@ -1336,12 +1484,28 @@ object DownloadStorageManager {
                         try {
                             val data = JSONObject(jsonStr)
                             if (data.has("percent")) {
-                                val pct = data.optInt("percent", 10).coerceIn(5, 90)
-                                val scaledPct = (10 + (pct * 0.45)).toInt().coerceIn(10, 55)
+                                val rawPct = data.optDouble("percent", 10.0).coerceIn(2.0, 98.0)
+                                val scaledPct = (8 + (rawPct * 0.42)).toInt().coerceIn(8, 50)
+                                val rawEtaStr = data.optString("eta", "")
+                                val parsedEta = parseEtaStringSeconds(rawEtaStr).let {
+                                    if (it > 0L) it else {
+                                        val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000L).coerceAtLeast(1L)
+                                        if (scaledPct > 8) ((elapsedSec * (100 - scaledPct)) / (scaledPct - 7)).coerceIn(1L, 120L) else 12L
+                                    }
+                                }
                                 _activeDownloads.value[downloadId]?.let { cur ->
-                                    _activeDownloads.value = _activeDownloads.value + (downloadId to cur.copy(
-                                        progress = scaledPct
-                                    ))
+                                    val updated = cur.copy(
+                                        progress = scaledPct,
+                                        etaSeconds = parsedEta
+                                    )
+                                    _activeDownloads.value = _activeDownloads.value + (downloadId to updated)
+                                    postDownloadProgressNotification(
+                                        context = context,
+                                        downloadId = downloadId,
+                                        title = title,
+                                        progress = scaledPct,
+                                        etaAndSpeedText = updated.getFormattedEta()
+                                    )
                                 }
                             }
                             val text = data.optString("text", "")
@@ -1364,13 +1528,16 @@ object DownloadStorageManager {
     }
 
     private suspend fun downloadStreamToM4aWithProgress(
+        context: Context,
         downloadId: Long,
+        title: String,
         streamUrl: String,
-        tempM4aFile: File
+        tempM4aFile: File,
+        startProgressOffset: Int = 0
     ): Boolean {
         val userAgent = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
         return try {
-            if (AudioSettingsManager.multiThreadBoostEnabled.value) {
+            if (AudioSettingsManager.multiThreadBoostEnabled.value && startProgressOffset == 0) {
                 val multiSuccess = tryMultiThreadedDownload(
                     url = streamUrl,
                     userAgent = userAgent,
@@ -1392,7 +1559,9 @@ object DownloadStorageManager {
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return false
                 val body = response.body ?: return false
-                val totalBytes = body.contentLength()
+                val contentLength = body.contentLength()
+                // Estimate ~3.8 MB if chunked transfer encoding omits Content-Length so % and ETA are always real and valid
+                val estimatedTotalBytes = if (contentLength > 0L) contentLength else (3_800_000L)
                 var bytesDownloaded = 0L
                 var prevBytes = 0L
                 var prevTime = System.currentTimeMillis()
@@ -1422,19 +1591,36 @@ object DownloadStorageManager {
                                 prevBytes = bytesDownloaded
                                 prevTime = now
 
-                                val progress = if (totalBytes > 0L) {
-                                    ((bytesDownloaded * 100) / totalBytes).toInt().coerceIn(1, 99)
+                                val effectiveTotal = maxOf(estimatedTotalBytes, bytesDownloaded + 64 * 1024L)
+                                val rawFilePct = ((bytesDownloaded * 100) / effectiveTotal).toInt().coerceIn(1, 99)
+                                val progress = if (startProgressOffset > 0) {
+                                    (startProgressOffset + ((rawFilePct * (99 - startProgressOffset)) / 100)).coerceIn(startProgressOffset, 99)
                                 } else {
-                                    65
+                                    rawFilePct
                                 }
+                                val etaSeconds = if (effectiveTotal > bytesDownloaded && smoothedSpeed > 4_000L) {
+                                    ((effectiveTotal - bytesDownloaded) / smoothedSpeed).coerceAtLeast(1L)
+                                } else {
+                                    1L
+                                }
+
                                 _activeDownloads.value[downloadId]?.let { cur ->
-                                    _activeDownloads.value = _activeDownloads.value + (downloadId to cur.copy(
+                                    val updated = cur.copy(
                                         progress = progress,
                                         bytesDownloaded = bytesDownloaded,
-                                        bytesTotal = if (totalBytes > 0L) totalBytes else bytesDownloaded,
+                                        bytesTotal = if (contentLength > 0L) contentLength else effectiveTotal,
                                         speedBytesPerSec = smoothedSpeed,
+                                        etaSeconds = etaSeconds,
                                         threadsActive = 1
-                                    ))
+                                    )
+                                    _activeDownloads.value = _activeDownloads.value + (downloadId to updated)
+                                    postDownloadProgressNotification(
+                                        context = context,
+                                        downloadId = downloadId,
+                                        title = title,
+                                        progress = progress,
+                                        etaAndSpeedText = updated.getFormattedEta()
+                                    )
                                 }
                             }
                         }

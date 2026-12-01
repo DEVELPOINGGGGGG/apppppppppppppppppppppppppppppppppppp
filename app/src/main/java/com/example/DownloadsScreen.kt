@@ -540,19 +540,21 @@ fun DownloadsScreen(
 
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = item.title,
+                                            text = OverlayDownloadManager.decodeCleanText(item.title),
                                             color = Color(0xFFF8FAFC),
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        val boostText = if (item.threadsActive > 1) " • ⚡ ${item.threadsActive}x Parallel" else ""
+                                        val boostText = if (item.threadsActive > 1) " • ⚡ ${item.threadsActive}x" else ""
                                         Text(
-                                            text = "${item.getFormattedProgressMb()} • ${item.progress}%$boostText",
+                                            text = "${item.progress}% • ${item.getFormattedEta()} • ${item.getFormattedProgressMb()}$boostText",
                                             color = Color(0xFF38BDF8),
                                             fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
 
@@ -1031,7 +1033,7 @@ fun DarkTrackCard(
             // Track Details: Single clean column
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = track.title,
+                    text = OverlayDownloadManager.decodeCleanText(track.title),
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontWeight = if (isCurrent) FontWeight.Black else FontWeight.Bold,
                         fontSize = 13.5.sp
@@ -1052,7 +1054,7 @@ fun DarkTrackCard(
                         track.localFilePath.endsWith(".webm", ignoreCase = true)
 
                     Text(
-                        text = track.artist.ifBlank { if (isMp4) "Video" else "Audio Stream" },
+                        text = OverlayDownloadManager.decodeCleanText(track.artist).ifBlank { if (isMp4) "Video" else "Audio Stream" },
                         color = Color(0xFF94A3B8),
                         fontSize = 11.sp,
                         maxLines = 1,
