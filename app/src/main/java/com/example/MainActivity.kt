@@ -190,6 +190,15 @@ class MainActivity : ComponentActivity(), BackgroundAudioService.PlaybackControl
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (OverlayDownloadManager.isOverlayActive.value &&
+            System.currentTimeMillis() - OverlayDownloadManager.lastOverlayStartedAtMs > 1500L
+        ) {
+            OverlayDownloadService.stopOverlay(this)
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -268,6 +277,77 @@ class MainActivity : ComponentActivity(), BackgroundAudioService.PlaybackControl
         runOnUiThread {
             webView?.evaluateJavascript(js, null)
             Toast.makeText(this, "🎵 Music link loaded! Showing tracks...", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun triggerOverlayVideoDownloadInWebView(video: DetectedYouTubeVideo) {
+        val escapedTitle = video.title.replace("\\", "\\\\").replace("'", "\\'").replace("\"", "\\\"").trim()
+        val escapedChannel = video.author.replace("\\", "\\\\").replace("'", "\\'").replace("\"", "\\\"").trim()
+        val directUrl = video.videoUrl?.replace("\\", "\\\\")?.replace("'", "\\'")?.replace("\"", "\\\"")?.trim() ?: ""
+
+        val js = """
+            (function() {
+                try {
+                    if (window.AndroidBridge && window.AndroidBridge.updateCurrentVideoMeta) {
+                        window.AndroidBridge.updateCurrentVideoMeta('$escapedTitle', '$escapedChannel', '');
+                    }
+                    var pasteAndStartUrlDownload = function(targetUrl) {
+                        if (typeof switchMode === 'function') {
+                            switchMode('url');
+                        }
+                        var input = document.getElementById('ytUrl')
+                            || document.getElementById('urlInput')
+                            || document.querySelector('input[type="text"]');
+                        if (input) {
+                            input.value = targetUrl;
+                            input.dispatchEvent(new Event('input', { bubbles: true }));
+                            input.dispatchEvent(new Event('change', { bubbles: true }));
+                        }
+                        if (typeof runBg !== 'undefined') {
+                            runBg = false;
+                        }
+                        if (typeof startProcess === 'function') {
+                            startProcess();
+                        } else {
+                            var fetchBtn = document.getElementById('fetchBtn');
+                            if (fetchBtn) fetchBtn.click();
+                        }
+                    };
+
+                    var directLink = '$directUrl';
+                    if (directLink && directLink.length > 5) {
+                        pasteAndStartUrlDownload(directLink);
+                    } else {
+                        var query = '$escapedTitle' + ('$escapedChannel' ? (' ' + '$escapedChannel') : '');
+                        var apiBase = (typeof API !== 'undefined' && API) ? API : 'https://aichatbot12321-transaltor.hf.space';
+                        fetch(apiBase + '/api/downloader-search?q=' + encodeURIComponent(query))
+                            .then(function(res) { return res.json(); })
+                            .then(function(data) {
+                                if (data && data.items && data.items.length > 0 && data.items[0].id) {
+                                    var ytUrl = 'https://www.youtube.com/watch?v=' + data.items[0].id;
+                                    pasteAndStartUrlDownload(ytUrl);
+                                } else if (typeof dlSearchQuery !== 'undefined' && typeof executeSearch === 'function') {
+                                    if (typeof switchMode === 'function') switchMode('search');
+                                    var sInput = document.getElementById('dlSearchInput');
+                                    if (sInput) sInput.value = '$escapedTitle';
+                                    dlSearchQuery = '$escapedTitle';
+                                    executeSearch('dl', false).then(function() {
+                                        if (typeof downloadDlResult === 'function') {
+                                            setTimeout(function() { downloadDlResult(0); }, 400);
+                                        }
+                                    });
+                                }
+                            })
+                            .catch(function() {
+                                if (typeof switchMode === 'function') switchMode('url');
+                            });
+                    }
+                } catch(e) {}
+            })();
+        """.trimIndent()
+
+        runOnUiThread {
+            webView?.evaluateJavascript(js, null)
         }
     }
 
@@ -507,6 +587,20 @@ fun MainAppScreen(
     var showPasteLinkDialog by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var isBottomBarVisible by remember { mutableStateOf(true) }
+    var showLeaveDownloadAlert by remember { mutableStateOf(false) }
+
+    val activeDownloads by DownloadStorageManager.activeDownloads.collectAsState()
+    val isWebDownloadInProgress by DownloadStorageManager.isWebDownloadInProgress.collectAsState()
+    val isAnyDownloadRunning = activeDownloads.isNotEmpty() || isWebDownloadInProgress
+
+    val pendingOverlayReq by OverlayDownloadManager.pendingOverlayDownloadRequest.collectAsState()
+    LaunchedEffect(pendingOverlayReq, webViewInstance) {
+        val req = pendingOverlayReq
+        if (req != null && webViewInstance != null) {
+            (context as? MainActivity)?.triggerOverlayVideoDownloadInWebView(req)
+            OverlayDownloadManager.consumeOverlayDownloadRequest()
+        }
+    }
 
     LaunchedEffect(pendingUrl, webViewInstance) {
         if (!pendingUrl.isNullOrBlank() && webViewInstance != null) {
@@ -516,9 +610,15 @@ fun MainAppScreen(
         }
     }
 
-    BackHandler(enabled = showFullPlayerModal || (selectedTab == AppBottomTab.DOWNLOADER && canGoBack)) {
+    BackHandler(
+        enabled = showFullPlayerModal ||
+                (selectedTab == AppBottomTab.DOWNLOADER && canGoBack) ||
+                (selectedTab == AppBottomTab.DOWNLOADER && isAnyDownloadRunning)
+    ) {
         if (showFullPlayerModal) {
             showFullPlayerModal = false
+        } else if (selectedTab == AppBottomTab.DOWNLOADER && isAnyDownloadRunning) {
+            showLeaveDownloadAlert = true
         } else if (selectedTab == AppBottomTab.DOWNLOADER && canGoBack) {
             webViewInstance?.goBack()
         }
@@ -1149,7 +1249,65 @@ fun MainAppScreen(
             }
             if (showSettingsSheet) {
                 SettingsBottomSheet(
-                    onDismiss = { showSettingsSheet = false }
+                    onDismiss = { showSettingsSheet = false },
+                    onOpenOverlayAndExitApp = {
+                        (context as? MainActivity)?.moveTaskToBack(true)
+                    }
+                )
+            }
+
+            if (showLeaveDownloadAlert) {
+                AlertDialog(
+                    onDismissRequest = { showLeaveDownloadAlert = false },
+                    containerColor = Color(0xFF0F172A),
+                    shape = RoundedCornerShape(20.dp),
+                    title = {
+                        Text(
+                            text = "⚠️ Download in Progress",
+                            color = Color(0xFFF8FAFC),
+                            fontWeight = FontWeight.Black,
+                            fontSize = 18.sp
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "A music download is currently in progress in the Downloader. Leaving or closing the app right now might interrupt your active download.\n\nAre you sure you want to leave the app?",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showLeaveDownloadAlert = false
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF38BDF8)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("stay_in_app_btn")
+                        ) {
+                            Text(
+                                text = "Stay in App",
+                                color = Color(0xFF090D16),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = {
+                                showLeaveDownloadAlert = false
+                                (context as? MainActivity)?.moveTaskToBack(true)
+                            },
+                            modifier = Modifier.testTag("leave_app_confirm_btn")
+                        ) {
+                            Text(
+                                text = "Leave App",
+                                color = Color(0xFFF43F5E),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 )
             }
 
@@ -1157,18 +1315,90 @@ fun MainAppScreen(
 
             val pendingDuplicate by DownloadStorageManager.pendingDuplicateDownload.collectAsState()
             if (pendingDuplicate != null) {
+                val dup = pendingDuplicate!!
                 androidx.compose.material3.AlertDialog(
                     onDismissRequest = { DownloadStorageManager.clearPendingDuplicate() },
                     title = {
-                        Text(text = "Already Downloaded / Downloading", color = Color(0xFFE2E8F0), fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "⚠️ Duplicate Music Detected (2 Tracks)",
+                            color = Color(0xFFE2E8F0),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp
+                        )
                     },
                     text = {
-                        Text(
-                            text = "This file ('${pendingDuplicate?.title}') is already in your library or currently downloading. Do you want to download this file again?",
-                            color = Color(0xFF94A3B8),
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "A music file with a matching name already exists in your library:",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 13.sp
+                            )
+                            Surface(
+                                color = Color(0xFF0F172A),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.4f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(
+                                        text = "🎵 1. Existing Music in Library",
+                                        color = Color(0xFF10B981),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = dup.existingTitle,
+                                        color = Color(0xFFF8FAFC),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${dup.existingFilename} • ${dup.existingSize}",
+                                        color = Color(0xFF64748B),
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = Color(0xFF0F172A),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.4f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(
+                                        text = "📥 2. New Music to Download",
+                                        color = Color(0xFF38BDF8),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = dup.title,
+                                        color = Color(0xFFF8FAFC),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = dup.filename,
+                                        color = Color(0xFF64748B),
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Do you want to download this music again anyway?",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 12.5.sp
+                            )
+                        }
                     },
                     confirmButton = {
                         androidx.compose.material3.TextButton(onClick = {
@@ -1184,14 +1414,14 @@ fun MainAppScreen(
                             )
                             Toast.makeText(context, "📥 Downloading track again...", Toast.LENGTH_SHORT).show()
                         }) {
-                            Text(text = "CONTINUE", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                            Text(text = "DOWNLOAD AGAIN", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
                         }
                     },
                     dismissButton = {
                         androidx.compose.material3.TextButton(onClick = {
                             DownloadStorageManager.clearPendingDuplicate()
                         }) {
-                            Text(text = "CANCEL", color = Color(0xFF94A3B8))
+                            Text(text = "SKIP", color = Color(0xFF94A3B8))
                         }
                     },
                     containerColor = Color(0xFF1E293B),
@@ -1636,8 +1866,24 @@ private fun injectBackgroundAudioFixes(webView: WebView?) {
                     } catch(e) {}
                 };
 
-                // Sync video metadata periodically
-                setInterval(syncMetaToAndroid, 1200);
+                // Sync video metadata and active web download state periodically
+                var lastWebDlActive = false;
+                setInterval(function() {
+                    syncMetaToAndroid();
+                    try {
+                        var webDlActive = Boolean(
+                            (typeof isDownloading !== 'undefined' && isDownloading) ||
+                            (typeof activeDownloads !== 'undefined' && activeDownloads && activeDownloads.length > 0) ||
+                            (typeof downloadQueue !== 'undefined' && downloadQueue && downloadQueue.length > 0)
+                        );
+                        if (webDlActive !== lastWebDlActive) {
+                            lastWebDlActive = webDlActive;
+                            if (window.AndroidBridge && window.AndroidBridge.setWebDownloadInProgress) {
+                                window.AndroidBridge.setWebDownloadInProgress(webDlActive);
+                            }
+                        }
+                    } catch(e) {}
+                }, 900);
 
                 // Hook YouTube Player State changes for streaming & video
                 var lastYtState = -1;

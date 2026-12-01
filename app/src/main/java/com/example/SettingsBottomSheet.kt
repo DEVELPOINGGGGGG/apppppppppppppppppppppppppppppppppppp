@@ -1,5 +1,8 @@
 package com.example
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import java.io.File
 
@@ -30,6 +33,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.FolderOpen
@@ -37,7 +42,10 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -61,6 +69,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +82,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -87,19 +99,45 @@ private val FREQUENCY_LABELS = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "1
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsBottomSheet(
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onOpenOverlayAndExitApp: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     // Expandable accordion section states (all collapsed by default when opened)
     var isSoundExpanded by remember { mutableStateOf(false) }
     var isEqualizerExpanded by remember { mutableStateOf(false) }
+    var isSpeedBoosterExpanded by remember { mutableStateOf(false) }
+    var isOverlayDownloadExpanded by remember { mutableStateOf(false) }
+    var isAnimationControlExpanded by remember { mutableStateOf(false) }
     var isNotificationsExpanded by remember { mutableStateOf(false) }
     var isUpdatesExpanded by remember { mutableStateOf(false) }
     var isDuplicateCleanerExpanded by remember { mutableStateOf(false) }
     var infoFreqDialog by remember { mutableStateOf<String?>(null) }
+
+    var hasOverlayPermission by remember {
+        mutableStateOf(OverlayDownloadManager.hasOverlayPermission(context))
+    }
+    var isAccessibilityEnabled by remember {
+        mutableStateOf(OverlayDownloadManager.isAccessibilityServiceEnabled(context))
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasOverlayPermission = OverlayDownloadManager.hasOverlayPermission(context)
+                isAccessibilityEnabled = OverlayDownloadManager.isAccessibilityServiceEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     val freqDescriptions = mapOf(
         "60 Hz" to "Sub-Bass & Low End: Controls deep bass rumble, kick drums, and electronic sub-bass frequencies.",
         "230 Hz" to "Punch & Warmth: Controls bass guitar body, rhythm section, and overall musical warmth.",
@@ -118,6 +156,9 @@ fun SettingsBottomSheet(
     val notifyDownloadStarted by AudioSettingsManager.notifyDownloadStarted.collectAsState()
     val notifyDownloadDone by AudioSettingsManager.notifyDownloadDone.collectAsState()
     val notifyNextTrack by AudioSettingsManager.notifyNextTrack.collectAsState()
+
+    val animationLevel by AudioSettingsManager.animationLevel.collectAsState()
+    val multiThreadBoostEnabled by AudioSettingsManager.multiThreadBoostEnabled.collectAsState()
 
     val isCheckingUpdates by AppUpdateManager.isCheckingUpdates.collectAsState()
     val audioSessionId by BackgroundAudioService.audioSessionIdState.collectAsState()

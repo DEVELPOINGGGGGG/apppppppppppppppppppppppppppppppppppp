@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Music Downloader &amp; Player</string>
+    <string name="accessibility_service_label">YouTube Video Detector</string>
+    <string name="accessibility_service_description">Detects valid YouTube videos under 90 minutes so the floating Overlay Download button automatically turns into a quick download button.</string>
 </resources>

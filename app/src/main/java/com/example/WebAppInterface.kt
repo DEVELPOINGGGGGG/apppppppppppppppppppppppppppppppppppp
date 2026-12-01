@@ -159,6 +159,11 @@ class WebAppInterface(
     }
 
     @JavascriptInterface
+    fun setWebDownloadInProgress(active: Boolean) {
+        DownloadStorageManager.setWebDownloadInProgress(active)
+    }
+
+    @JavascriptInterface
     fun downloadMedia(url: String?, filename: String?) {
         if (url.isNullOrBlank()) return
 

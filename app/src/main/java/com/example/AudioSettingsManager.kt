@@ -24,6 +24,13 @@ object AudioSettingsManager {
     private const val KEY_NOTIFY_DOWNLOAD_DONE = "notify_download_done"
     private const val KEY_NOTIFY_NEXT_TRACK = "notify_next_track"
 
+    private const val KEY_ANIMATION_LEVEL = "downloads_bg_animation_level"
+    private const val KEY_MULTI_THREAD_BOOST = "multi_thread_speed_booster"
+
+    enum class AnimationLevel {
+        LOW, MED, HIGH
+    }
+
     // StateFlows for UI and BackgroundAudioService
     private val _volumePercent = MutableStateFlow(100)
     val volumePercent: StateFlow<Int> = _volumePercent.asStateFlow()
@@ -51,6 +58,12 @@ object AudioSettingsManager {
 
     private val _notifyNextTrack = MutableStateFlow(true)
     val notifyNextTrack: StateFlow<Boolean> = _notifyNextTrack.asStateFlow()
+
+    private val _animationLevel = MutableStateFlow(AnimationLevel.MED)
+    val animationLevel: StateFlow<AnimationLevel> = _animationLevel.asStateFlow()
+
+    private val _multiThreadBoostEnabled = MutableStateFlow(true)
+    val multiThreadBoostEnabled: StateFlow<Boolean> = _multiThreadBoostEnabled.asStateFlow()
 
     private var isInitialized = false
 
@@ -81,6 +94,14 @@ object AudioSettingsManager {
         _notifyDownloadStarted.value = prefs.getBoolean(KEY_NOTIFY_DOWNLOAD_STARTED, true)
         _notifyDownloadDone.value = prefs.getBoolean(KEY_NOTIFY_DOWNLOAD_DONE, true)
         _notifyNextTrack.value = prefs.getBoolean(KEY_NOTIFY_NEXT_TRACK, true)
+
+        val savedAnim = prefs.getString(KEY_ANIMATION_LEVEL, AnimationLevel.MED.name) ?: AnimationLevel.MED.name
+        _animationLevel.value = try {
+            AnimationLevel.valueOf(savedAnim)
+        } catch (_: Exception) {
+            AnimationLevel.MED
+        }
+        _multiThreadBoostEnabled.value = prefs.getBoolean(KEY_MULTI_THREAD_BOOST, true)
 
         isInitialized = true
     }
@@ -164,6 +185,16 @@ object AudioSettingsManager {
     fun setNotifyNextTrack(context: Context, enabled: Boolean) {
         _notifyNextTrack.value = enabled
         getPrefs(context).edit().putBoolean(KEY_NOTIFY_NEXT_TRACK, enabled).apply()
+    }
+
+    fun setAnimationLevel(context: Context, level: AnimationLevel) {
+        _animationLevel.value = level
+        getPrefs(context).edit().putString(KEY_ANIMATION_LEVEL, level.name).apply()
+    }
+
+    fun setMultiThreadBoostEnabled(context: Context, enabled: Boolean) {
+        _multiThreadBoostEnabled.value = enabled
+        getPrefs(context).edit().putBoolean(KEY_MULTI_THREAD_BOOST, enabled).apply()
     }
 
     fun launchSystemEqualizer(context: Context, audioSessionId: Int) {

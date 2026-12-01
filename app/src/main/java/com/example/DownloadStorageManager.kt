@@ -13,6 +13,9 @@ import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,16 +28,29 @@ import okhttp3.Request
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 object DownloadStorageManager {
     private val scope = CoroutineScope(Dispatchers.IO)
     private val _activeDownloads = MutableStateFlow<Map<Long, DownloadItemInfo>>(emptyMap())
     val activeDownloads = _activeDownloads.asStateFlow()
     private val directDownloadJobs = ConcurrentHashMap<Long, Job>()
+
+    private val _isWebDownloadInProgress = MutableStateFlow(false)
+    val isWebDownloadInProgress: StateFlow<Boolean> = _isWebDownloadInProgress.asStateFlow()
+
+    fun setWebDownloadInProgress(active: Boolean) {
+        _isWebDownloadInProgress.value = active
+    }
+
+    fun isAnyDownloadActive(): Boolean {
+        return _activeDownloads.value.isNotEmpty() || _isWebDownloadInProgress.value
+    }
 
     private val okHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -54,6 +70,7 @@ object DownloadStorageManager {
         val bytesTotal: Long = 0L,
         val speedBytesPerSec: Long = 0L,
         val etaSeconds: Long = -1L,
+        val threadsActive: Int = 1,
         val isCompleted: Boolean = false,
         val failed: Boolean = false
     ) {
@@ -104,55 +121,74 @@ object DownloadStorageManager {
         }
     }
 
-data class PendingDuplicateDownload(
-    val url: String,
-    val filename: String,
-    val title: String,
-    val artist: String,
-    val thumbnailUrl: String?
-)
+    data class PendingDuplicateDownload(
+        val url: String,
+        val filename: String,
+        val title: String,
+        val artist: String,
+        val thumbnailUrl: String?,
+        val existingTitle: String = "",
+        val existingFilename: String = "",
+        val existingSize: String = ""
+    )
 
-private val _pendingDuplicateDownload = MutableStateFlow<PendingDuplicateDownload?>(null)
-val pendingDuplicateDownload: StateFlow<PendingDuplicateDownload?> = _pendingDuplicateDownload.asStateFlow()
+    private val _pendingDuplicateDownload = MutableStateFlow<PendingDuplicateDownload?>(null)
+    val pendingDuplicateDownload: StateFlow<PendingDuplicateDownload?> = _pendingDuplicateDownload.asStateFlow()
 
-fun clearPendingDuplicate() {
-    _pendingDuplicateDownload.value = null
-}
+    fun clearPendingDuplicate() {
+        _pendingDuplicateDownload.value = null
+    }
 
-fun startDownloadWithDuplicateCheck(
-    context: Context,
-    url: String,
-    filename: String,
-    title: String? = null,
-    artist: String? = null,
-    thumbnailUrl: String? = null,
-    onStarted: (String) -> Unit = {}
-) {
-    scope.launch {
-        try {
-            val rawTitle = title?.trim()?.takeIf { it.isNotBlank() } ?: filename.removeSuffix(".mp3").replace("_", " ")
-            val db = AppDatabase.getDatabase(context)
-            val existing = db.trackDao().getAllTracks()
-            val isDuplicated = existing.any { it.title.equals(rawTitle, ignoreCase = true) || File(it.localFilePath).name.equals(filename, ignoreCase = true) }
-            val isDownloading = _activeDownloads.value.values.any { it.title.equals(rawTitle, ignoreCase = true) || it.filename.equals(filename, ignoreCase = true) }
+    fun triggerDuplicateAlert(pending: PendingDuplicateDownload) {
+        _pendingDuplicateDownload.value = pending
+    }
 
-            if (isDuplicated || isDownloading) {
-                _pendingDuplicateDownload.value = PendingDuplicateDownload(
-                    url = url,
-                    filename = filename,
-                    title = rawTitle,
-                    artist = artist ?: "Music Downloader",
-                    thumbnailUrl = thumbnailUrl
-                )
-                return@launch
+    fun startDownloadWithDuplicateCheck(
+        context: Context,
+        url: String,
+        filename: String,
+        title: String? = null,
+        artist: String? = null,
+        thumbnailUrl: String? = null,
+        onStarted: (String) -> Unit = {}
+    ) {
+        scope.launch {
+            try {
+                val rawTitle = title?.trim()?.takeIf { it.isNotBlank() } ?: filename.removeSuffix(".mp3").replace("_", " ")
+                val safeFilename = sanitizeFilename("${rawTitle.replace(" ", "_")}.mp3")
+                val db = AppDatabase.getDatabase(context)
+                val existing = db.trackDao().getAllTracks()
+                val matchedExisting = existing.firstOrNull {
+                    it.title.equals(rawTitle, ignoreCase = true) ||
+                        File(it.localFilePath).name.equals(filename, ignoreCase = true) ||
+                        File(it.localFilePath).name.equals(safeFilename, ignoreCase = true)
+                }
+                val matchedActive = _activeDownloads.value.values.firstOrNull {
+                    it.title.equals(rawTitle, ignoreCase = true) ||
+                        it.filename.equals(filename, ignoreCase = true) ||
+                        it.filename.equals(safeFilename, ignoreCase = true)
+                }
+
+                if (matchedExisting != null || matchedActive != null) {
+                    _pendingDuplicateDownload.value = PendingDuplicateDownload(
+                        url = url,
+                        filename = safeFilename,
+                        title = rawTitle,
+                        artist = artist ?: "Music Downloader",
+                        thumbnailUrl = thumbnailUrl,
+                        existingTitle = matchedExisting?.title ?: matchedActive?.title ?: rawTitle,
+                        existingFilename = matchedExisting?.let { File(it.localFilePath).name } ?: matchedActive?.filename ?: safeFilename,
+                        existingSize = matchedExisting?.formattedSize ?: "Downloading now"
+                    )
+                    return@launch
+                }
+
+                startDownload(context, url, filename, title, artist, thumbnailUrl, onStarted)
+            } catch (e: Exception) {
+                startDownload(context, url, filename, title, artist, thumbnailUrl, onStarted)
             }
-
-            startDownload(context, url, filename, title, artist, thumbnailUrl, onStarted)
-        } catch (e: Exception) {
-            startDownload(context, url, filename, title, artist, thumbnailUrl, onStarted)
         }
     }
-}
 
     fun startDownload(
         context: Context,
@@ -180,6 +216,7 @@ fun startDownloadWithDuplicateCheck(
                 val safeFilename = sanitizeFilename("${cleanTitle.replace(" ", "_")}.mp3")
                 val cleanArtist = artist?.trim()?.takeIf { it.isNotBlank() } ?: "Music Downloader"
                 val downloadId = System.currentTimeMillis()
+                val initialThreads = if (AudioSettingsManager.multiThreadBoostEnabled.value) 3 else 1
 
                 _activeDownloads.value = _activeDownloads.value + (downloadId to DownloadItemInfo(
                     downloadId = downloadId,
@@ -187,12 +224,14 @@ fun startDownloadWithDuplicateCheck(
                     filename = safeFilename,
                     artist = cleanArtist,
                     thumbnailUrl = thumbnailUrl,
-                    progress = 1
+                    progress = 1,
+                    threadsActive = initialThreads
                 ))
 
                 withContext(Dispatchers.Main) {
                     if (AudioSettingsManager.notifyDownloadStarted.value) {
-                        Toast.makeText(context, "Download started: $cleanTitle", Toast.LENGTH_SHORT).show()
+                        val boostTag = if (initialThreads > 1) " (⚡ ${initialThreads}x Boost)" else ""
+                        Toast.makeText(context, "Download started$boostTag: $cleanTitle", Toast.LENGTH_SHORT).show()
                     }
                     onStarted(cleanTitle)
                 }
@@ -227,6 +266,152 @@ fun startDownloadWithDuplicateCheck(
         }
     }
 
+    /**
+     * ⚡ Multi-Threaded Speed Booster:
+     * Probes the server for byte-range support and splits large tracks into 3 parallel HTTP Range connections
+     * to download up to 3x faster. Seamlessly falls back to single-connection streaming if Range is unsupported.
+     */
+    private suspend fun tryMultiThreadedDownload(
+        url: String,
+        userAgent: String,
+        tempFile: File,
+        downloadId: Long,
+        threadCount: Int = 3
+    ): Boolean {
+        return try {
+            // Probe byte-range support and total content length with a 0-0 Range request
+            val probeReq = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+                .header("Accept", "*/*")
+                .header("Range", "bytes=0-0")
+                .build()
+
+            var totalBytes = -1L
+            var supportsRanges = false
+
+            okHttpClient.newCall(probeReq).execute().use { resp ->
+                if (resp.code == 206) {
+                    val contentRange = resp.header("Content-Range") // e.g. "bytes 0-0/1234567"
+                    val totalStr = contentRange?.substringAfterLast("/")?.trim()
+                    totalBytes = totalStr?.toLongOrNull() ?: -1L
+                    supportsRanges = totalBytes > 256 * 1024L // Split files > 256 KB
+                }
+            }
+
+            if (!supportsRanges || totalBytes <= 0L) {
+                return false
+            }
+
+            RandomAccessFile(tempFile, "rw").use { raf ->
+                raf.setLength(totalBytes)
+            }
+
+            val totalDownloaded = AtomicLong(0L)
+            val startTime = System.currentTimeMillis()
+            var lastUiUpdate = startTime
+            var prevBytes = 0L
+            var smoothedSpeed = 0L
+
+            val chunkSize = totalBytes / threadCount
+
+            val curInfo = _activeDownloads.value[downloadId]
+            if (curInfo != null) {
+                _activeDownloads.value = _activeDownloads.value + (downloadId to curInfo.copy(
+                    bytesTotal = totalBytes,
+                    threadsActive = threadCount
+                ))
+            }
+
+            val success = coroutineScope {
+                val tasks = (0 until threadCount).map { index ->
+                    val startByte = index * chunkSize
+                    val endByte = if (index == threadCount - 1) totalBytes - 1 else (startByte + chunkSize - 1)
+
+                    async(Dispatchers.IO) {
+                        val rangeReq = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", userAgent)
+                            .header("Accept", "*/*")
+                            .header("Range", "bytes=$startByte-$endByte")
+                            .build()
+
+                        okHttpClient.newCall(rangeReq).execute().use { response ->
+                            if (response.code != 206 && response.code != 200) {
+                                return@async false
+                            }
+                            // If server ignored Range header and sent 200 for non-zero chunk, abort multi-thread
+                            if (response.code == 200 && index > 0) {
+                                return@async false
+                            }
+
+                            val body = response.body ?: return@async false
+                            RandomAccessFile(tempFile, "rw").use { raf ->
+                                raf.seek(startByte)
+                                body.byteStream().use { input ->
+                                    val buffer = ByteArray(32 * 1024)
+                                    var read = 0
+                                    var remaining = (endByte - startByte) + 1
+                                    while (remaining > 0 && input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt()).also { read = it } != -1) {
+                                        if (!isActive) return@async false
+                                        raf.write(buffer, 0, read)
+                                        remaining -= read
+                                        val currentTotal = totalDownloaded.addAndGet(read.toLong())
+
+                                        val now = System.currentTimeMillis()
+                                        synchronized(this@DownloadStorageManager) {
+                                            val dt = (now - lastUiUpdate) / 1000.0
+                                            if (dt >= 0.25) {
+                                                val instantSpeed = ((currentTotal - prevBytes) / dt).toLong()
+                                                smoothedSpeed = if (smoothedSpeed > 0L) {
+                                                    ((smoothedSpeed * 0.65) + (instantSpeed * 0.35)).toLong()
+                                                } else {
+                                                    instantSpeed
+                                                }
+                                                prevBytes = currentTotal
+                                                lastUiUpdate = now
+
+                                                val etaSeconds = if (totalBytes > currentTotal && smoothedSpeed > 10_000L) {
+                                                    (totalBytes - currentTotal) / smoothedSpeed
+                                                } else {
+                                                    -1L
+                                                }
+                                                val progress = ((currentTotal * 100) / totalBytes).toInt().coerceIn(1, 99)
+                                                val cur = _activeDownloads.value[downloadId]
+                                                if (cur != null) {
+                                                    _activeDownloads.value = _activeDownloads.value + (downloadId to cur.copy(
+                                                        progress = progress,
+                                                        bytesDownloaded = currentTotal,
+                                                        bytesTotal = totalBytes,
+                                                        speedBytesPerSec = smoothedSpeed,
+                                                        etaSeconds = etaSeconds,
+                                                        threadsActive = threadCount
+                                                    ))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    remaining == 0L
+                                }
+                            }
+                        }
+                    }
+                }
+                tasks.awaitAll().all { it }
+            }
+
+            if (!success || tempFile.length() != totalBytes) {
+                try { tempFile.delete() } catch (_: Exception) {}
+                return false
+            }
+            true
+        } catch (e: Exception) {
+            Log.w("DownloadStorageManager", "Multi-threaded download fallback: ${e.message}")
+            try { tempFile.delete() } catch (_: Exception) {}
+            false
+        }
+    }
+
     private suspend fun startDirectFastDownload(
         context: Context,
         downloadId: Long,
@@ -240,126 +425,141 @@ fun startDownloadWithDuplicateCheck(
         if (!appMusicDir.exists()) appMusicDir.mkdirs()
         val tempFile = File(appMusicDir, "${filename}.tmp_${downloadId}")
         val targetLocalFile = File(appMusicDir, filename)
+        val userAgent = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
         try {
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
-                .header("Accept", "*/*")
-                .build()
-
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    Log.w("DownloadStorageManager", "Direct download failed with code ${response.code}, falling back to DownloadManager")
-                    startSystemDownloadManager(context, downloadId, url, filename, title, artist, thumbnailUrl)
-                    return
-                }
-
-                val body = response.body ?: throw Exception("Empty response body")
-                val totalBytes = body.contentLength()
-
-                var bytesDownloaded = 0L
-                var prevBytes = 0L
-                var prevTime = System.currentTimeMillis()
-                var smoothedSpeed = 0L
-
-                body.byteStream().use { input ->
-                    FileOutputStream(tempFile).use { output ->
-                        val buffer = ByteArray(32 * 1024)
-                        var read: Int
-                        while (input.read(buffer).also { read = it } != -1) {
-                            if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
-                                tempFile.delete()
-                                return
-                            }
-                            output.write(buffer, 0, read)
-                            bytesDownloaded += read
-
-                            val now = System.currentTimeMillis()
-                            val dt = (now - prevTime) / 1000.0
-                            if (dt >= 0.3) {
-                                val instantSpeed = ((bytesDownloaded - prevBytes) / dt).toLong()
-                                smoothedSpeed = if (smoothedSpeed > 0L) {
-                                    ((smoothedSpeed * 0.7) + (instantSpeed * 0.3)).toLong()
-                                } else {
-                                    instantSpeed
-                                }
-                                prevBytes = bytesDownloaded
-                                prevTime = now
-
-                                val etaSeconds = if (totalBytes > bytesDownloaded && smoothedSpeed > 10_000L) {
-                                    (totalBytes - bytesDownloaded) / smoothedSpeed
-                                } else {
-                                    -1L
-                                }
-
-                                val progress = if (totalBytes > 0L) {
-                                    ((bytesDownloaded * 100) / totalBytes).toInt().coerceIn(1, 99)
-                                } else {
-                                    50
-                                }
-
-                                val cur = _activeDownloads.value[downloadId]
-                                if (cur != null) {
-                                    _activeDownloads.value = _activeDownloads.value + (downloadId to cur.copy(
-                                        progress = progress,
-                                        bytesDownloaded = bytesDownloaded,
-                                        bytesTotal = if (totalBytes > 0L) totalBytes else bytesDownloaded,
-                                        speedBytesPerSec = smoothedSpeed,
-                                        etaSeconds = etaSeconds
-                                    ))
-                                }
-                            }
-                        }
-                        output.flush()
-                    }
-                }
-
-                // Download completed! Move temp file to final location with reliable fallback
-                if (targetLocalFile.exists()) targetLocalFile.delete()
-                val renamed = tempFile.renameTo(targetLocalFile)
-                if (!renamed || !targetLocalFile.exists() || targetLocalFile.length() == 0L) {
-                    try {
-                        tempFile.copyTo(targetLocalFile, overwrite = true)
-                        tempFile.delete()
-                    } catch (e: Exception) {
-                        Log.w("DownloadStorageManager", "Error fallback copying temp file: ${e.message}")
-                    }
-                }
-
-                // Also copy to public Downloads so user sees it in Android system files
-                try {
-                    val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                    if (publicDir != null && publicDir.exists()) {
-                        val publicFile = File(publicDir, filename)
-                        targetLocalFile.copyTo(publicFile, overwrite = true)
-                        MediaScannerConnection.scanFile(context, arrayOf(publicFile.absolutePath), null, null)
-                    }
-                } catch (e: Exception) {
-                    Log.w("DownloadStorageManager", "Could not copy to public downloads: ${e.message}")
-                }
-
-                MediaScannerConnection.scanFile(context, arrayOf(targetLocalFile.absolutePath), null, null)
-
-                // Register with Room database
-                saveTrackToRoom(
-                    context = context,
-                    file = targetLocalFile,
-                    title = title,
-                    artist = artist,
-                    thumbnailUrl = thumbnailUrl,
-                    sourceUrl = url
+            var completedMultiThread = false
+            if (AudioSettingsManager.multiThreadBoostEnabled.value) {
+                completedMultiThread = tryMultiThreadedDownload(
+                    url = url,
+                    userAgent = userAgent,
+                    tempFile = tempFile,
+                    downloadId = downloadId,
+                    threadCount = 3
                 )
+            }
 
-                if (AudioSettingsManager.notifyDownloadDone.value) {
-                    Handler(Looper.getMainLooper()).post {
-                        Toast.makeText(context, "Download done! $title", Toast.LENGTH_SHORT).show()
+            if (!completedMultiThread) {
+                val request = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", userAgent)
+                    .header("Accept", "*/*")
+                    .build()
+
+                okHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        Log.w("DownloadStorageManager", "Direct download failed with code ${response.code}, falling back to DownloadManager")
+                        startSystemDownloadManager(context, downloadId, url, filename, title, artist, thumbnailUrl)
+                        return
+                    }
+
+                    val body = response.body ?: throw Exception("Empty response body")
+                    val totalBytes = body.contentLength()
+
+                    var bytesDownloaded = 0L
+                    var prevBytes = 0L
+                    var prevTime = System.currentTimeMillis()
+                    var smoothedSpeed = 0L
+
+                    body.byteStream().use { input ->
+                        FileOutputStream(tempFile).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            var read: Int
+                            while (input.read(buffer).also { read = it } != -1) {
+                                if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
+                                    tempFile.delete()
+                                    return
+                                }
+                                output.write(buffer, 0, read)
+                                bytesDownloaded += read
+
+                                val now = System.currentTimeMillis()
+                                val dt = (now - prevTime) / 1000.0
+                                if (dt >= 0.3) {
+                                    val instantSpeed = ((bytesDownloaded - prevBytes) / dt).toLong()
+                                    smoothedSpeed = if (smoothedSpeed > 0L) {
+                                        ((smoothedSpeed * 0.7) + (instantSpeed * 0.3)).toLong()
+                                    } else {
+                                        instantSpeed
+                                    }
+                                    prevBytes = bytesDownloaded
+                                    prevTime = now
+
+                                    val etaSeconds = if (totalBytes > bytesDownloaded && smoothedSpeed > 10_000L) {
+                                        (totalBytes - bytesDownloaded) / smoothedSpeed
+                                    } else {
+                                        -1L
+                                    }
+
+                                    val progress = if (totalBytes > 0L) {
+                                        ((bytesDownloaded * 100) / totalBytes).toInt().coerceIn(1, 99)
+                                    } else {
+                                        50
+                                    }
+
+                                    val cur = _activeDownloads.value[downloadId]
+                                    if (cur != null) {
+                                        _activeDownloads.value = _activeDownloads.value + (downloadId to cur.copy(
+                                            progress = progress,
+                                            bytesDownloaded = bytesDownloaded,
+                                            bytesTotal = if (totalBytes > 0L) totalBytes else bytesDownloaded,
+                                            speedBytesPerSec = smoothedSpeed,
+                                            etaSeconds = etaSeconds,
+                                            threadsActive = if (AudioSettingsManager.multiThreadBoostEnabled.value) 3 else 1
+                                        ))
+                                    }
+                                }
+                            }
+                            output.flush()
+                        }
                     }
                 }
-
-                _activeDownloads.value = _activeDownloads.value - downloadId
-                directDownloadJobs.remove(downloadId)
             }
+
+            // Download completed! Move temp file to final location with reliable fallback
+            if (targetLocalFile.exists()) targetLocalFile.delete()
+            val renamed = tempFile.renameTo(targetLocalFile)
+            if (!renamed || !targetLocalFile.exists() || targetLocalFile.length() == 0L) {
+                try {
+                    tempFile.copyTo(targetLocalFile, overwrite = true)
+                    tempFile.delete()
+                } catch (e: Exception) {
+                    Log.w("DownloadStorageManager", "Error fallback copying temp file: ${e.message}")
+                }
+            }
+
+            // Also copy to public Downloads so user sees it in Android system files
+            try {
+                val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (publicDir != null && publicDir.exists()) {
+                    val publicFile = File(publicDir, filename)
+                    targetLocalFile.copyTo(publicFile, overwrite = true)
+                    MediaScannerConnection.scanFile(context, arrayOf(publicFile.absolutePath), null, null)
+                }
+            } catch (e: Exception) {
+                Log.w("DownloadStorageManager", "Could not copy to public downloads: ${e.message}")
+            }
+
+            MediaScannerConnection.scanFile(context, arrayOf(targetLocalFile.absolutePath), null, null)
+
+            // Register with Room database
+            saveTrackToRoom(
+                context = context,
+                file = targetLocalFile,
+                title = title,
+                artist = artist,
+                thumbnailUrl = thumbnailUrl,
+                sourceUrl = url
+            )
+
+            if (AudioSettingsManager.notifyDownloadDone.value) {
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(context, "Download done! $title", Toast.LENGTH_SHORT).show()
+                }
+            }
+
+            _activeDownloads.value = _activeDownloads.value - downloadId
+            directDownloadJobs.remove(downloadId)
         } catch (e: Exception) {
             Log.e("DownloadStorageManager", "Direct download error: ${e.message}, falling back to system DownloadManager", e)
             try { tempFile.delete() } catch (_: Exception) {}

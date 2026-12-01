@@ -20,6 +20,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -105,8 +106,10 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -154,6 +157,7 @@ fun DownloadsScreen(
     val tracks by viewModel.tracks.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
     val activeDownloads by DownloadStorageManager.activeDownloads.collectAsState()
+    val animationLevel by AudioSettingsManager.animationLevel.collectAsState()
 
     var isSelectMode by remember { mutableStateOf(false) }
     val selectedTrackIds = remember { mutableStateListOf<String>() }
@@ -233,19 +237,8 @@ fun DownloadsScreen(
             }
             .testTag("downloads_screen")
     ) {
-        // Decorative glowing ambient neon accents in background (static radial gradient, zero GPU blur lag)
-        Box(
-            modifier = Modifier
-                .size(340.dp)
-                .align(Alignment.TopStart)
-                .background(Brush.radialGradient(listOf(Color(0x2E00C9FF), Color.Transparent)))
-        )
-        Box(
-            modifier = Modifier
-                .size(360.dp)
-                .align(Alignment.BottomEnd)
-                .background(Brush.radialGradient(listOf(Color(0x2EFF3366), Color.Transparent)))
-        )
+        // Background Animation controlled by Settings (LOW = very subtle, MED = standard, HIGH = super vibrant)
+        DownloadsBackgroundAnimation(animationLevel = animationLevel)
 
         Column(modifier = Modifier.fillMaxSize()) {
             // Frosted Dark Glass Header Container
@@ -554,8 +547,9 @@ fun DownloadsScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        val boostText = if (item.threadsActive > 1) " • ⚡ ${item.threadsActive}x Parallel" else ""
                                         Text(
-                                            text = "${item.getFormattedProgressMb()} • ${item.progress}%",
+                                            text = "${item.getFormattedProgressMb()} • ${item.progress}%$boostText",
                                             color = Color(0xFF38BDF8),
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold
@@ -1316,3 +1310,223 @@ fun shareAudioFile(context: Context, track: DownloadedTrack) {
         e.printStackTrace()
     }
 }
+
+@Composable
+fun DownloadsBackgroundAnimation(animationLevel: AudioSettingsManager.AnimationLevel) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("downloads_background_animation_${animationLevel.name.lowercase()}")
+    ) {
+        when (animationLevel) {
+            AudioSettingsManager.AnimationLevel.LOW -> {
+                // VERY BIT LOW: Ultra-subtle, minimal dim ambient corner glow
+                val infiniteTransition = rememberInfiniteTransition(label = "low_bg_anim")
+                val subtleAlpha by infiniteTransition.animateFloat(
+                    initialValue = 0.04f,
+                    targetValue = 0.09f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(4500, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "low_alpha"
+                )
+                Box(
+                    modifier = Modifier
+                        .size(220.dp)
+                        .align(Alignment.TopStart)
+                        .background(
+                            Brush.radialGradient(
+                                listOf(Color(0xFF00C9FF).copy(alpha = subtleAlpha), Color.Transparent)
+                            )
+                        )
+                )
+                Box(
+                    modifier = Modifier
+                        .size(220.dp)
+                        .align(Alignment.BottomEnd)
+                        .background(
+                            Brush.radialGradient(
+                                listOf(Color(0xFFFF3366).copy(alpha = subtleAlpha * 0.8f), Color.Transparent)
+                            )
+                        )
+                )
+            }
+
+            AudioSettingsManager.AnimationLevel.MED -> {
+                // MED: Exactly as it was showing before (2 balanced radial neon accents)
+                Box(
+                    modifier = Modifier
+                        .size(340.dp)
+                        .align(Alignment.TopStart)
+                        .background(Brush.radialGradient(listOf(Color(0x2E00C9FF), Color.Transparent)))
+                )
+                Box(
+                    modifier = Modifier
+                        .size(360.dp)
+                        .align(Alignment.BottomEnd)
+                        .background(Brush.radialGradient(listOf(Color(0x2EFF3366), Color.Transparent)))
+                )
+            }
+
+            AudioSettingsManager.AnimationLevel.HIGH -> {
+                // HIGH ("SO VERY MUCH"): Multi-layered animated floating neon orbs, pulsing cyber waves, and glowing particles
+                val infiniteTransition = rememberInfiniteTransition(label = "high_bg_anim")
+                val phase1 by infiniteTransition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(3200, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "high_phase1"
+                )
+                val phase2 by infiniteTransition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(2400, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "high_phase2"
+                )
+                val orbitAngle by infiniteTransition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 360f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(7000, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "high_orbit"
+                )
+
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    val rad = Math.toRadians(orbitAngle.toDouble())
+                    val cosA = kotlin.math.cos(rad).toFloat()
+                    val sinA = kotlin.math.sin(rad).toFloat()
+
+                    // 1. Top-Left Electric Cyan Super-Orb
+                    val orb1Center = Offset(
+                        x = w * (0.18f + 0.15f * phase1),
+                        y = h * (0.14f + 0.10f * phase2)
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0x8800E5FF),
+                                Color(0x4438BDF8),
+                                Color.Transparent
+                            ),
+                            center = orb1Center,
+                            radius = w * (0.62f + 0.12f * phase2)
+                        ),
+                        radius = w * (0.62f + 0.12f * phase2),
+                        center = orb1Center
+                    )
+
+                    // 2. Bottom-Right Hot Magenta / Neon Rose Super-Orb
+                    val orb2Center = Offset(
+                        x = w * (0.82f - 0.16f * phase2),
+                        y = h * (0.84f - 0.12f * phase1)
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0x88FF1E56),
+                                Color(0x44EC4899),
+                                Color.Transparent
+                            ),
+                            center = orb2Center,
+                            radius = w * (0.65f + 0.14f * phase1)
+                        ),
+                        radius = w * (0.65f + 0.14f * phase1),
+                        center = orb2Center
+                    )
+
+                    // 3. Center Orbiting Violet / Indigo Cyber Core
+                    val orb3Center = Offset(
+                        x = w * 0.5f + cosA * (w * 0.22f),
+                        y = h * 0.48f + sinA * (h * 0.16f)
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0x77A855F7),
+                                Color(0x386366F1),
+                                Color.Transparent
+                            ),
+                            center = orb3Center,
+                            radius = w * (0.55f + 0.1f * phase1)
+                        ),
+                        radius = w * (0.55f + 0.1f * phase1),
+                        center = orb3Center
+                    )
+
+                    // 4. Counter-Orbiting Emerald / Aqua Energy Pulse
+                    val orb4Center = Offset(
+                        x = w * 0.5f - sinA * (w * 0.28f),
+                        y = h * 0.52f + cosA * (h * 0.20f)
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0x6610B981),
+                                Color(0x3306B6D4),
+                                Color.Transparent
+                            ),
+                            center = orb4Center,
+                            radius = w * (0.45f + 0.1f * phase2)
+                        ),
+                        radius = w * (0.45f + 0.1f * phase2),
+                        center = orb4Center
+                    )
+
+                    // 5. Expanding Sonic Equalizer Rings
+                    val ringCenter = Offset(w * 0.5f, h * 0.5f)
+                    drawCircle(
+                        color = Color(0xFF38BDF8).copy(alpha = 0.22f * (1f - phase1)),
+                        radius = w * (0.20f + 0.45f * phase1),
+                        center = ringCenter,
+                        style = Stroke(width = 3.dp.toPx())
+                    )
+                    drawCircle(
+                        color = Color(0xFFEC4899).copy(alpha = 0.20f * (1f - phase2)),
+                        radius = w * (0.15f + 0.50f * phase2),
+                        center = ringCenter,
+                        style = Stroke(width = 2.5.dp.toPx())
+                    )
+
+                    // 6. Floating Neon Spark Particles (12 dynamic glowing particles)
+                    val particleColors = listOf(
+                        Color(0xFF38BDF8),
+                        Color(0xFFEC4899),
+                        Color(0xFFA855F7),
+                        Color(0xFF10B981),
+                        Color(0xFFFBBF24)
+                    )
+                    for (i in 0 until 12) {
+                        val angleOffset = Math.toRadians((orbitAngle * (1.2 + (i % 3) * 0.4) + i * 30).toDouble())
+                        val px = (w * (0.12f + (i * 0.073f) % 0.78f) + kotlin.math.cos(angleOffset).toFloat() * 36f)
+                        val py = (h * (0.10f + (i * 0.081f) % 0.82f) + kotlin.math.sin(angleOffset).toFloat() * 42f)
+                        val pColor = particleColors[i % particleColors.size]
+                        val pRadius = (4f + (i % 4) * 2.5f) * (0.75f + 0.45f * if (i % 2 == 0) phase1 else phase2)
+
+                        drawCircle(
+                            color = pColor.copy(alpha = 0.45f),
+                            radius = pRadius * 2.2f,
+                            center = Offset(px, py)
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.75f),
+                            radius = pRadius * 0.6f,
+                            center = Offset(px, py)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
