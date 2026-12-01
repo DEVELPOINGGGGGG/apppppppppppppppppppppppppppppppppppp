@@ -178,6 +178,16 @@ class MainActivity : ComponentActivity(), BackgroundAudioService.PlaybackControl
             }
         }
 
+        // Observe overlay download requests in lifecycleScope so it runs even when Activity is in background
+        lifecycleScope.launch {
+            OverlayDownloadManager.pendingOverlayDownloadRequest.collect { req ->
+                if (req != null && webView != null) {
+                    triggerOverlayVideoDownloadInWebView(req)
+                    OverlayDownloadManager.consumeOverlayDownloadRequest()
+                }
+            }
+        }
+
         setContent {
             MyApplicationTheme {
                 MainAppScreen(
@@ -347,6 +357,7 @@ class MainActivity : ComponentActivity(), BackgroundAudioService.PlaybackControl
         """.trimIndent()
 
         runOnUiThread {
+            webView?.resumeTimers()
             webView?.evaluateJavascript(js, null)
         }
     }
@@ -610,17 +621,29 @@ fun MainAppScreen(
         }
     }
 
-    BackHandler(
-        enabled = showFullPlayerModal ||
-                (selectedTab == AppBottomTab.DOWNLOADER && canGoBack) ||
-                (selectedTab == AppBottomTab.DOWNLOADER && isAnyDownloadRunning)
-    ) {
-        if (showFullPlayerModal) {
-            showFullPlayerModal = false
-        } else if (selectedTab == AppBottomTab.DOWNLOADER && isAnyDownloadRunning) {
-            showLeaveDownloadAlert = true
-        } else if (selectedTab == AppBottomTab.DOWNLOADER && canGoBack) {
-            webViewInstance?.goBack()
+    BackHandler(enabled = true) {
+        when {
+            showFullPlayerModal -> {
+                showFullPlayerModal = false
+            }
+            showSettingsSheet -> {
+                showSettingsSheet = false
+            }
+            showPasteLinkDialog -> {
+                showPasteLinkDialog = false
+            }
+            showTrackDetailsModal -> {
+                showTrackDetailsModal = false
+            }
+            isAnyDownloadRunning -> {
+                showLeaveDownloadAlert = true
+            }
+            selectedTab == AppBottomTab.DOWNLOADER && canGoBack -> {
+                webViewInstance?.goBack()
+            }
+            else -> {
+                showLeaveDownloadAlert = true
+            }
         }
     }
 
@@ -1263,7 +1286,7 @@ fun MainAppScreen(
                     shape = RoundedCornerShape(20.dp),
                     title = {
                         Text(
-                            text = "⚠️ Download in Progress",
+                            text = if (isAnyDownloadRunning) "⚠️ Download in Progress" else "⚠️ Leave App?",
                             color = Color(0xFFF8FAFC),
                             fontWeight = FontWeight.Black,
                             fontSize = 18.sp
@@ -1271,7 +1294,11 @@ fun MainAppScreen(
                     },
                     text = {
                         Text(
-                            text = "A music download is currently in progress in the Downloader. Leaving or closing the app right now might interrupt your active download.\n\nAre you sure you want to leave the app?",
+                            text = if (isAnyDownloadRunning) {
+                                "A music download is currently in progress. Leaving or closing the app right now might interrupt your active download.\n\nAre you sure you want to leave the app?"
+                            } else {
+                                "Are you sure you want to leave the app? You can stay here to keep browsing and playing music, or leave the app to background."
+                            },
                             color = Color(0xFF94A3B8),
                             fontSize = 13.sp,
                             lineHeight = 19.sp
@@ -1871,19 +1898,45 @@ private fun injectBackgroundAudioFixes(webView: WebView?) {
                 setInterval(function() {
                     syncMetaToAndroid();
                     try {
-                        var webDlActive = Boolean(
+                        var dlCardEl = document.getElementById('dlCard');
+                        var dlBarBgEl = document.querySelector('.dl-bar-bg');
+                        var fetchBtnEl = document.getElementById('fetchBtn');
+                        var queueBtnEl = document.getElementById('queueFloatBtn');
+                        var fgConverting = Boolean(dlCardEl && dlCardEl.style.display === 'block' && dlBarBgEl && dlBarBgEl.style.display !== 'none');
+                        var checkingLink = Boolean(fetchBtnEl && fetchBtnEl.disabled);
+                        var queueBadgeActive = Boolean(queueBtnEl && queueBtnEl.classList && queueBtnEl.classList.contains('active'));
+                        var jsVarsActive = Boolean(
                             (typeof isDownloading !== 'undefined' && isDownloading) ||
                             (typeof activeDownloads !== 'undefined' && activeDownloads && activeDownloads.length > 0) ||
                             (typeof downloadQueue !== 'undefined' && downloadQueue && downloadQueue.length > 0)
                         );
+                        var webDlActive = Boolean(fgConverting || checkingLink || queueBadgeActive || jsVarsActive);
                         if (webDlActive !== lastWebDlActive) {
                             lastWebDlActive = webDlActive;
                             if (window.AndroidBridge && window.AndroidBridge.setWebDownloadInProgress) {
                                 window.AndroidBridge.setWebDownloadInProgress(webDlActive);
                             }
                         }
+
+                        if (typeof window.finishDownloadUI === 'function' && !window.finishDownloadUI.__androidHooked) {
+                            var origFinish = window.finishDownloadUI;
+                            var wrappedFinish = async function(downloadUrl, title, updateForegroundCard) {
+                                try {
+                                    var fullUrl = new URL(downloadUrl, window.location.href).href;
+                                    var cleanTitle = (title || 'YouTube_Audio').trim();
+                                    var author = (typeof currentAuthor !== 'undefined' && currentAuthor) ? currentAuthor : 'YouTube';
+                                    var thumb = (typeof currentThumb !== 'undefined' && currentThumb) ? currentThumb : '';
+                                    if (window.AndroidBridge && window.AndroidBridge.downloadMediaWithMeta) {
+                                        window.AndroidBridge.downloadMediaWithMeta(fullUrl, cleanTitle + '.mp3', cleanTitle, author, thumb);
+                                    }
+                                } catch(e) {}
+                                return origFinish.apply(this, arguments);
+                            };
+                            wrappedFinish.__androidHooked = true;
+                            window.finishDownloadUI = wrappedFinish;
+                        }
                     } catch(e) {}
-                }, 900);
+                }, 450);
 
                 // Hook YouTube Player State changes for streaming & video
                 var lastYtState = -1;

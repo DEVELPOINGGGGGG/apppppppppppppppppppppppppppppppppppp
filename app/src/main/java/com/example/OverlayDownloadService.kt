@@ -15,6 +15,9 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
@@ -102,6 +105,10 @@ class OverlayDownloadService : Service() {
         .build()
 
     private var lastClipboardText: String = ""
+    private var bubbleParams: WindowManager.LayoutParams? = null
+    private var audioPlaybackCallback: AudioManager.AudioPlaybackCallback? = null
+    private var externalVideoCounter = 0
+    private var wasExternalMediaPlaying = false
 
     override fun onCreate() {
         super.onCreate()
@@ -142,6 +149,7 @@ class OverlayDownloadService : Service() {
                 showFloatingBubble()
                 observeVideoDetection()
                 startClipboardYouTubeWatcher()
+                registerExternalVideoPlaybackWatcher()
             }
         }
         return START_STICKY
@@ -348,6 +356,7 @@ class OverlayDownloadService : Service() {
 
         try {
             wm.addView(container, params)
+            bubbleParams = params
             floatingRootView = container
             iconView = icon
             badgeTextView = badge
@@ -413,6 +422,104 @@ class OverlayDownloadService : Service() {
                 }
             }
         }
+        serviceScope.launch {
+            DownloadStorageManager.pendingDuplicateDownload.collect { dup ->
+                if (dup != null && OverlayDownloadManager.isOverlayActive.value) {
+                    val dummyExisting = DownloadedTrack(
+                        id = "existing_dup",
+                        title = dup.existingTitle,
+                        artist = dup.artist,
+                        durationSeconds = 0,
+                        formattedDuration = "",
+                        fileSizeBytes = 0L,
+                        formattedSize = dup.existingSize,
+                        localFilePath = dup.existingFilename,
+                        downloadDate = System.currentTimeMillis()
+                    )
+                    val dummyNew = DetectedYouTubeVideo(
+                        key = dup.title.lowercase(),
+                        title = dup.title,
+                        author = dup.artist,
+                        durationSeconds = 210L,
+                        formattedDuration = "< 90m",
+                        videoUrl = dup.url
+                    )
+                    showTwoMusicDuplicateOverlayAlert(
+                        existingTrack = dummyExisting,
+                        newVideo = dummyNew,
+                        newFilename = dup.filename,
+                        onConfirmOverride = {
+                            DownloadStorageManager.clearPendingDuplicate()
+                            DownloadStorageManager.startDownload(
+                                context = applicationContext,
+                                url = dup.url,
+                                filename = dup.filename,
+                                title = dup.title,
+                                artist = dup.artist,
+                                thumbnailUrl = dup.thumbnailUrl
+                            )
+                            Toast.makeText(applicationContext, "📥 Downloading track again...", Toast.LENGTH_SHORT).show()
+                        },
+                        onCancelOverride = {
+                            DownloadStorageManager.clearPendingDuplicate()
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Zero-permission AudioPlaybackCallback that detects when an external app (like YouTube)
+     * starts playing a video stream while our app is in the background, automatically switching
+     * the floating icon from the App Icon to the Download Icon even if Accessibility isn't enabled.
+     */
+    private fun registerExternalVideoPlaybackWatcher() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || audioPlaybackCallback != null) return
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val cb = object : AudioManager.AudioPlaybackCallback() {
+            override fun onPlaybackConfigChanged(configs: List<AudioPlaybackConfiguration>) {
+                if (!OverlayDownloadManager.isOverlayActive.value) return
+                val ourAppPlaying = BackgroundAudioService.isPlayingState.value
+                val externalMediaPlaying = !ourAppPlaying && configs.any { cfg ->
+                    val usage = cfg.audioAttributes?.usage ?: 0
+                    usage == AudioAttributes.USAGE_MEDIA || usage == AudioAttributes.USAGE_UNKNOWN
+                }
+                if (externalMediaPlaying && !wasExternalMediaPlaying) {
+                    wasExternalMediaPlaying = true
+                    externalVideoCounter++
+                    val cur = OverlayDownloadManager.detectedVideo.value
+                    if (cur == null || OverlayDownloadManager.isButtonDisabledForCurrentVideo.value) {
+                        OverlayDownloadManager.onDetectedYouTubeVideo(
+                            DetectedYouTubeVideo(
+                                key = "yt_active_video_$externalVideoCounter",
+                                title = "YouTube Video #$externalVideoCounter",
+                                author = "YouTube",
+                                durationSeconds = 240L,
+                                formattedDuration = "< 90m",
+                                videoUrl = null
+                            )
+                        )
+                    }
+                } else if (!externalMediaPlaying && wasExternalMediaPlaying) {
+                    wasExternalMediaPlaying = false
+                }
+            }
+        }
+        audioPlaybackCallback = cb
+        try {
+            am.registerAudioPlaybackCallback(cb, null)
+        } catch (_: Exception) {}
+    }
+
+    private fun unregisterExternalVideoPlaybackWatcher() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            audioPlaybackCallback?.let {
+                try { am?.unregisterAudioPlaybackCallback(it) } catch (_: Exception) {}
+            }
+        }
+        audioPlaybackCallback = null
     }
 
     /**
@@ -494,38 +601,49 @@ class OverlayDownloadService : Service() {
     }
 
     private fun onOverlayBubbleClicked() {
-        val video = OverlayDownloadManager.detectedVideo.value
-        val isDisabled = OverlayDownloadManager.isButtonDisabledForCurrentVideo.value
-
-        if (video == null) {
-            Toast.makeText(
-                this,
-                "Open a valid YouTube video (< 90 min) to unlock quick download!",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-
-        if (video.durationSeconds >= OverlayDownloadManager.MAX_DURATION_SECONDS) {
-            Toast.makeText(
-                this,
-                "Video is 90+ minutes. Only videos under 90 minutes can be downloaded.",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-
-        if (isDisabled) {
-            Toast.makeText(
-                this,
-                "This video is already downloading/downloaded. Open a new video to download again!",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-
-        // Check if file name or title matches an existing track in database (2 Music Alert!)
         serviceScope.launch {
+            // Briefly grant window focus to read clipboard on Android 10+ in case user copied a YouTube link
+            val clipUrl = readClipboardWithTemporaryFocus()
+            if (!clipUrl.isNullOrBlank()) {
+                val ytId = extractYouTubeVideoId(clipUrl)
+                if (ytId != null) {
+                    withContext(Dispatchers.IO) {
+                        verifyYouTubeLinkForOverlay("https://www.youtube.com/watch?v=$ytId", ytId)
+                    }
+                }
+            }
+
+            val video = OverlayDownloadManager.detectedVideo.value
+            val isDisabled = OverlayDownloadManager.isButtonDisabledForCurrentVideo.value
+
+            if (video == null) {
+                Toast.makeText(
+                    this@OverlayDownloadService,
+                    "Open a valid YouTube video (< 90 min) to download!",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+
+            if (video.durationSeconds >= OverlayDownloadManager.MAX_DURATION_SECONDS) {
+                Toast.makeText(
+                    this@OverlayDownloadService,
+                    "Video is 90+ minutes. Only videos under 90 minutes can be downloaded.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+
+            if (isDisabled) {
+                Toast.makeText(
+                    this@OverlayDownloadService,
+                    "This video is already downloading/downloaded. Open a new video to download again!",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+
+            // Check if file name or title matches an existing track in database or disk (2 Music Alert!)
             val cleanTitle = video.title.trim()
             val expectedFilename = "${cleanTitle.replace(Regex("[^a-zA-Z0-9._ -]"), "_").trim()}.mp3"
 
@@ -554,6 +672,28 @@ class OverlayDownloadService : Service() {
         }
     }
 
+    private suspend fun readClipboardWithTemporaryFocus(): String? {
+        val root = floatingRootView ?: return null
+        val wm = windowManager ?: return null
+        val params = bubbleParams ?: return null
+        return try {
+            params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+            wm.updateViewLayout(root, params)
+            delay(90)
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val text = cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim()
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            wm.updateViewLayout(root, params)
+            text
+        } catch (_: Exception) {
+            try {
+                params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                wm.updateViewLayout(root, params)
+            } catch (_: Exception) {}
+            null
+        }
+    }
+
     private fun triggerBackgroundOverlayDownload(video: DetectedYouTubeVideo) {
         OverlayDownloadManager.requestOverlayDownload(video)
         val bubbleFrame = floatingRootView?.getChildAt(0) as? FrameLayout
@@ -574,7 +714,9 @@ class OverlayDownloadService : Service() {
     private fun showTwoMusicDuplicateOverlayAlert(
         existingTrack: DownloadedTrack,
         newVideo: DetectedYouTubeVideo,
-        newFilename: String
+        newFilename: String,
+        onConfirmOverride: (() -> Unit)? = null,
+        onCancelOverride: (() -> Unit)? = null
     ) {
         removeDuplicateOverlayAlert()
         val wm = windowManager ?: return
@@ -632,6 +774,7 @@ class OverlayDownloadService : Service() {
             setOnClickListener {
                 OverlayDownloadManager.markCurrentVideoAsDownloaded(newVideo.key)
                 removeDuplicateOverlayAlert()
+                onCancelOverride?.invoke()
             }
         }
 
@@ -648,7 +791,11 @@ class OverlayDownloadService : Service() {
             }
             setOnClickListener {
                 removeDuplicateOverlayAlert()
-                triggerBackgroundOverlayDownload(newVideo)
+                if (onConfirmOverride != null) {
+                    onConfirmOverride.invoke()
+                } else {
+                    triggerBackgroundOverlayDownload(newVideo)
+                }
             }
         }
 
@@ -689,6 +836,7 @@ class OverlayDownloadService : Service() {
     }
 
     private fun removeFloatingViews() {
+        unregisterExternalVideoPlaybackWatcher()
         removeDuplicateOverlayAlert()
         floatingRootView?.let { view ->
             try {

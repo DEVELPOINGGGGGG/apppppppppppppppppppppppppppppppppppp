@@ -236,6 +236,201 @@ fun SettingsBottomSheet(
                 }
             }
 
+            // SECTION: OVERLAY DOWNLOAD
+            ExpandableSectionCard(
+                title = "Overlay Download",
+                subtitle = if (hasOverlayPermission) "" else "Permission required",
+                icon = Icons.Default.PictureInPictureAlt,
+                isExpanded = isOverlayDownloadExpanded,
+                onToggle = {
+                    hasOverlayPermission = OverlayDownloadManager.hasOverlayPermission(context)
+                    isAccessibilityEnabled = OverlayDownloadManager.isAccessibilityServiceEnabled(context)
+                    isOverlayDownloadExpanded = !isOverlayDownloadExpanded
+                }
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (!hasOverlayPermission) {
+                        Button(
+                            onClick = {
+                                try {
+                                    val intent = Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:${context.packageName}")
+                                    ).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    context.startActivity(intent)
+                                } catch (e: Exception) {
+                                    Toast.makeText(context, "Unable to open Overlay Permission settings", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .testTag("grant_overlay_permission_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Layers,
+                                contentDescription = null,
+                                tint = Color(0xFF090D16),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Grant Permission",
+                                color = Color(0xFF090D16),
+                                fontWeight = FontWeight.Black,
+                                fontSize = 14.sp
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                OverlayDownloadService.startOverlay(context)
+                                onDismiss()
+                                onOpenOverlayAndExitApp()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .testTag("open_overlay_download_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.OpenInNew,
+                                contentDescription = null,
+                                tint = Color(0xFF090D16),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Open",
+                                color = Color(0xFF090D16),
+                                fontWeight = FontWeight.Black,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // SECTION: ⚡ MULTI-THREADED SPEED BOOSTER
+            ExpandableSectionCard(
+                title = "⚡ Multi-Threaded Speed Booster",
+                subtitle = if (multiThreadBoostEnabled) "Active • 3x Parallel Connections Enabled" else "Off • Standard Single Connection",
+                icon = Icons.Default.Bolt,
+                isExpanded = isSpeedBoosterExpanded,
+                onToggle = { isSpeedBoosterExpanded = !isSpeedBoosterExpanded }
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "3x Parallel Download Connections",
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Splits download files into multiple parallel connections to download large tracks up to 3x faster.",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
+                        Switch(
+                            checked = multiThreadBoostEnabled,
+                            onCheckedChange = { enabled ->
+                                AudioSettingsManager.setMultiThreadBoostEnabled(context, enabled)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color(0xFF38BDF8),
+                                checkedTrackColor = Color(0xFF0284C7).copy(alpha = 0.5f),
+                                uncheckedThumbColor = Color(0xFF64748B),
+                                uncheckedTrackColor = Color(0xFF1E293B)
+                            ),
+                            modifier = Modifier.testTag("multi_thread_boost_switch")
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // SECTION: BACKGROUND ANIMATION CONTROL (LOW / MED / HIGH)
+            ExpandableSectionCard(
+                title = "Background Animation",
+                subtitle = "Current Mode: ${
+                    when (animationLevel) {
+                        AudioSettingsManager.AnimationLevel.LOW -> "Low (Very Subtle)"
+                        AudioSettingsManager.AnimationLevel.MED -> "Med (Default)"
+                        AudioSettingsManager.AnimationLevel.HIGH -> "High (Super Vibrant)"
+                    }
+                }",
+                icon = Icons.Default.AutoAwesome,
+                isExpanded = isAnimationControlExpanded,
+                onToggle = { isAnimationControlExpanded = !isAnimationControlExpanded }
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Controls the ambient background animation intensity in the Downloads screen:",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            AudioSettingsManager.AnimationLevel.LOW to "Low",
+                            AudioSettingsManager.AnimationLevel.MED to "Med",
+                            AudioSettingsManager.AnimationLevel.HIGH to "High"
+                        ).forEach { (level, label) ->
+                            val isSelected = animationLevel == level
+                            Surface(
+                                onClick = {
+                                    AudioSettingsManager.setAnimationLevel(context, level)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) Color(0xFF38BDF8) else Color(0xFF0F172A),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) Color(0xFF38BDF8) else Color(0xFF334155)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .testTag("bg_animation_option_${level.name.lowercase()}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = if (isSelected) Color(0xFF090D16) else Color(0xFFCBD5E1)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
             // SECTION 1: SOUND & MASTER VOLUME (20% to 200%)
             ExpandableSectionCard(
                 title = "Sound & Master Volume",
